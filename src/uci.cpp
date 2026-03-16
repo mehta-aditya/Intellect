@@ -52,6 +52,7 @@ Moves UCI::to_move(string &uci_move) {
           return move;
         }
     }
+    return moves[0];
 }
 
 //position command
@@ -99,6 +100,7 @@ void UCI::go(istringstream &is) {
         else if (cin_part == "movetime") {is >> limits.move_time;}
         else if (cin_part == "infinite") {limits.infinite = true;}
     }    
+    
     if (!perft_depth) {
         //the engine should start thinking
         engine.search(board, limits);
@@ -119,6 +121,8 @@ void UCI::init() {
     //start off with the identifying info
     cout << "Intellect " << ENGINE_VER << " by Aditya Mehta" << endl;
     string cin_line,cin_part;
+    thread go_thread;
+    
     bool searching = false;
     board.reset();
 
@@ -127,16 +131,27 @@ void UCI::init() {
         is >> cin_part;
         //quit uci
         if (cin_part == "quit") {
-            if (searching) {engine.stop = true;}
+            if (searching) {
+                engine.stop = true;
+                go_thread.join();
+            }
             break;
         }
         //stop search
-        //*add in feature to stop in middle of search
         else if (cin_part == "stop") {
-            if (searching) {engine.stop = true;}
+            if (searching) {
+                engine.stop = true;
+            }
         }
+
+        if (searching && engine.stop && go_thread.joinable()) {
+            searching = false;
+            cout << "STOPPING\n";
+            go_thread.join();
+        }
+
         //identifying info
-        else if (cin_part == "uci") {
+        if (cin_part == "uci") {
             cout << "id name Intellect " << ENGINE_VER << endl;
             cout << "id author Aditya Mehta" << endl;
             //add options here
@@ -146,24 +161,22 @@ void UCI::init() {
         else if (cin_part == "isready") { 
             cout << "readyok" << endl;
         }
-        else if (cin_part == "ucinewgame") {
+        else if (cin_part == "ucinewgame"  && !searching) {
             engine.reset();
             board.set_fen(STARTING_FEN);
         }
-        else if (cin_part == "position") {
+        else if (cin_part == "position" && !searching) {
             engine.reset();
             set_position(is);
         }
-        else if (cin_part == "go") {
+        else if (cin_part == "go" && !searching) {
             searching = true;
-            go(is);
-            searching = false;
+            go_thread = thread(go, ref(is));
         }
         //for debugging
-        else if (cin_part == "render") {
+        else if (cin_part == "render" && !searching) {
             board.render();
         }
-
         //setoption commands
     }
 }

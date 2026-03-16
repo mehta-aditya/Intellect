@@ -1,6 +1,7 @@
 #include "board.hpp"
 #include <cstring>
 #include <math.h>
+#include <atomic>
 #include <unordered_map>
 
 #ifndef ENGINE_HPP
@@ -94,7 +95,7 @@ class Engine{
         //init
         void init_eval();
 
-        bool stop = false;
+        atomic<bool> stop = false;
         int nodes = 0;
         //used for triangular pv table
         int pv_len[MAX_DEPTH+1];

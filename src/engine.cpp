@@ -392,8 +392,8 @@ inline void Engine::iterative_deepening(Board& board) {
         cout << endl;  
     }
     //bestmove for uci
-    if (stop == false) {cout << "bestmove " << to_uci(best_move) << endl;}
-    else {cout << "bestmove " << to_uci(best_move) << endl;}
+    cout << "bestmove " << to_uci(best_move) << endl;
+    stop = true;
 }
 
 void Engine::search(Board& board, EngineLimits &limits) {
