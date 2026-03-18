@@ -26,7 +26,7 @@ void Engine::score_moves(Board &board, vector<Moves> &moves, Moves tt_move, int 
     for (Moves &move : moves) {
         move.order = 0;
         if (move == pv[0][ply]) {move.order = PV_O;}
-        //else if (move == tt_move) {move.order = TT_O;} //*needs more testing
+        else if (move == tt_move) {move.order = TT_O;} //*needs more testing
         else if (move.flag == CAPTURE_F || move.flag == EN_PASSANT_F) {
             move.captured = board.piece_at(move.to_square, board.turn^1);
             move.order = (CAPTURE_O + MVV_LVA_TABLE[move.captured][move.piece]);

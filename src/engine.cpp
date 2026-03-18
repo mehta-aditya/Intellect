@@ -186,9 +186,9 @@ inline int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply
     //if we don't play a move but still have a good position we can prune
     // *add methods to stop zugzwang 
     int R;
-    if (null && !in_check && depth >= 3 && !is_pv) {
+    if (null && !in_check && depth >= 3 && !is_pv && eval <= beta) {
         R = 3 + (depth/6);
-        R = min(depth-1, R);
+        R = min(depth-2, R);
         board.push_null();
         value = -negamax(board, -beta, -beta+1, depth-R-1, ply+1, NodeInfo(false, Moves(), eval, false));
         board.pop_null();
@@ -198,7 +198,7 @@ inline int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply
         }
     } 
 
-    //razoring
+    //razoring **NEEDS TESTING
     //if we are sufficiently below alpha then we can prune
     // if (depth <= 5 && !is_pv && !in_check && eval + RAZORING_MARGIN*depth <= alpha) {
     //     value = quiesce(board, alpha, beta);
@@ -414,7 +414,7 @@ void Engine::search(Board& board, EngineLimits &limits) {
         //there are no moves until next time control (ie. sudden death): use TIME_DIVIDER
         int divider;
         limits.moves_to_go == 0 ? divider = TIME_DIVIDER : divider = limits.moves_to_go;
-
+        
         time_for_move = limits.co_time[board.turn]/divider - OVERHEAD_TIME;
         //add on increment if we can
         if (limits.co_time[board.turn] > limits.co_inc[board.turn]) {time_for_move += limits.co_inc[board.turn];}

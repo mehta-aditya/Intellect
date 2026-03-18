@@ -17,8 +17,8 @@ namespace UCI {
     void divide(int depth);
 
 
-    void set_position(istringstream &is);
-    void go(istringstream &is);
+    void set_position(string str);
+    void go(string str);
     void init();
 
 }

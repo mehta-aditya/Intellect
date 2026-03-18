@@ -56,8 +56,10 @@ Moves UCI::to_move(string &uci_move) {
 }
 
 //position command
-void UCI::set_position(istringstream &is) {
+void UCI::set_position(string str) {
+    stringstream is(str);
     string cin_part;
+    is >> cin_part; //skip position key
     is >> cin_part;
     //set to starting position
     if (cin_part == "startpos") {
@@ -79,9 +81,11 @@ void UCI::set_position(istringstream &is) {
     }
 }
 //go command
-void UCI::go(istringstream &is) {
+void UCI::go(string str) {
     EngineLimits limits = EngineLimits();
     string cin_part;
+    stringstream is(str);
+
     int perft_depth = 0;
     while (is >> cin_part) {
         if (cin_part == "perft") {is >> perft_depth; break;}
@@ -146,7 +150,6 @@ void UCI::init() {
 
         if (searching && engine.stop && go_thread.joinable()) {
             searching = false;
-            cout << "STOPPING\n";
             go_thread.join();
         }
 
@@ -167,11 +170,11 @@ void UCI::init() {
         }
         else if (cin_part == "position" && !searching) {
             engine.reset();
-            set_position(is);
+            set_position(is.str());
         }
         else if (cin_part == "go" && !searching) {
             searching = true;
-            go_thread = thread(go, ref(is));
+            go_thread = thread(go, is.str());
         }
         //for debugging
         else if (cin_part == "render" && !searching) {
