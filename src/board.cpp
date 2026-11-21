@@ -86,7 +86,7 @@ void Board::set_fen(string fen_set){
         for (int j = 0; j < 64; j++) {
           if (SQUARES[j] == fen_list[i]) {
             ep_square = j;
-            zobrist_hash ^= EP_ZOBRIST[j];
+            zobrist_hash ^= EP_ZOBRIST[j & 7];
             break;
           }
         }

@@ -18,6 +18,8 @@ TARGET = intellect
 TESTING_TARGET = intellect_test
 all: $(TARGET)
 
+$(OBJECTS): $(HEADERS)
+
 $(TARGET): $(OBJECTS)
 	$(CC) $(CFLAGS) $(OBJECTS) -o $(TARGET) 
 	

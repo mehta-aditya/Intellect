@@ -28,7 +28,7 @@ void Engine::score_moves(Board &board, vector<Moves> &moves, Moves tt_move, int 
         if (move == pv[0][ply]) {move.order = PV_O;}
         else if (move == tt_move) {move.order = TT_O;} //*needs more testing
         else if (move.flag == CAPTURE_F || move.flag == EN_PASSANT_F) {
-            move.captured = board.piece_at(move.to_square, board.turn^1);
+            move.captured = move.flag == EN_PASSANT_F ? PAWN_I : board.piece_at(move.to_square, board.turn^1);
             move.order = (CAPTURE_O + MVV_LVA_TABLE[move.captured][move.piece]);
             }
         else if (move == killers[0][ply]) {move.order = KILLER_O;}
@@ -41,7 +41,8 @@ void Engine::score_moves(Board &board, vector<Moves> &moves, Moves tt_move, int 
                 move.order = PROMOTION_O + PIECE_VALUES[move.promoted] + MVV_LVA_TABLE[move.captured][move.piece];
             }
             //give countermove bonus
-            if (countermoves[board.turn][prev_move.from_square][prev_move.to_square] == move) {move.order += COUNTERMOVE_O;}
+            if (prev_move.from_square != NO_SQ && prev_move.to_square != NO_SQ &&
+                countermoves[board.turn][prev_move.from_square][prev_move.to_square] == move) {move.order += COUNTERMOVE_O;}
         }
     }
 }
@@ -51,7 +52,7 @@ void Engine::score_quiesce_moves(Board &board, vector<Moves> &moves, Moves tt_mo
     for (Moves &move : moves) {
         if (move == tt_move) {move.order = TT_O;}
         else if (move.flag == CAPTURE_F || move.flag == EN_PASSANT_F) {
-            move.captured = board.piece_at(move.to_square, board.turn^1);
+            move.captured = move.flag == EN_PASSANT_F ? PAWN_I : board.piece_at(move.to_square, board.turn^1);
             move.order = (CAPTURE_O + MVV_LVA_TABLE[move.captured][move.piece]);
         }
         else if (move.flag == PROMOTE_CAP_F) {
@@ -64,6 +65,7 @@ void Engine::score_quiesce_moves(Board &board, vector<Moves> &moves, Moves tt_mo
 //static engine evaluation
 //used to prune captures in quiesce search
 bool Engine::see(Board &board, Moves move, int threshold){
+    if (move.flag == EN_PASSANT_F) {return true;}
     int color = board.turn^1;
     int value = PIECE_VALUES[board.piece_list[color][move.to_square]];
     if (move.flag == PROMOTE_CAP_F) {value += PIECE_VALUES[move.promoted] - PIECE_VALUES[move.piece];}

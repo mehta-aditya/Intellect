@@ -3,6 +3,14 @@ A UCI compliant C++ Chess Engine
 Not rated on CCRL but this version would be around 2200 CCRL based on my testing. 
 This is an extremely strong chess engine capable of defeating many strong human players and has been tested against a US National Master chess player. 
 
+## Running with a chess GUI
+
+Build with `mingw32-make` on Windows using MinGW-w64, then select `intellect.exe` as a UCI engine in your GUI.
+
+The interface accepts starting positions and FENs with move lists, clock controls, `movetime`, `depth`, `nodes`, `mate`, and `searchmoves`. Infinite analysis waits for `stop`; pondering waits for `ponderhit` or `stop`. An interrupted search returns a legal move when one is available, including when stopped before its first iteration finishes.
+
+`go perft <depth>` and `render` are console diagnostics, not standard UCI commands. No configurable UCI options are currently advertised.
+
 ## Features
 ### Board Representation
 * Plain Magic Bitboards

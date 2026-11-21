@@ -3,6 +3,8 @@
 #include <math.h>
 #include <atomic>
 #include <unordered_map>
+#include <condition_variable>
+#include <mutex>
 
 #ifndef ENGINE_HPP
 #define ENGINE_HPP
@@ -45,18 +47,19 @@ struct move_sort {
     }
 };
 
-//ponder, mate and nodes has not been implemented yet in UCI
 struct EngineLimits {
     vector<Moves> search_moves;
     bool ponder, infinite;
+    bool restrict_moves = false;
     int co_time[2], co_inc[2];
     int move_time;
-    int moves_to_go, depth, nodes, mate;
+    int moves_to_go, depth, mate;
+    uint64_t nodes = 0;
      //Constructor
     EngineLimits() {
         ponder = false, infinite = false;
-        co_time[WHITE] = 0, co_time[BLACK] = 0, co_inc[WHITE] = 0, co_inc[BLACK] = 0;
-        move_time = 0;
+        co_time[WHITE] = -1, co_time[BLACK] = -1, co_inc[WHITE] = 0, co_inc[BLACK] = 0;
+        move_time = -1;
         moves_to_go = 0, depth = 0, nodes = 0, mate = 0;
     }  
 };
@@ -96,7 +99,12 @@ class Engine{
         void init_eval();
 
         atomic<bool> stop = false;
-        int nodes = 0;
+        uint64_t nodes = 0;
+        atomic<bool> pondering = false;
+        atomic<int64_t> ponder_start = 0;
+        mutex search_mutex;
+        condition_variable search_changed;
+        EngineLimits active_limits;
         //used for triangular pv table
         int pv_len[MAX_DEPTH+1];
         Moves pv[MAX_DEPTH+1][MAX_DEPTH+1];
@@ -122,7 +130,10 @@ class Engine{
             }
         }
         inline void update_pv(Moves &move, int ply);
-        inline bool check_limits(int depth);
+        inline bool check_limits();
+        bool allowed_root_move(Moves move);
+        void prepare_search(const EngineLimits &limits);
+        void ponderhit();
 
         inline int quiesce(Board &board, int alpha, int beta, int depth);
         inline int negamax(Board &board, int alpha, int beta, int depth, int ply, NodeInfo info);
@@ -144,15 +155,23 @@ class Engine{
         bool see(Board &board, Moves move, int threshold);
 
         inline void halt() {
-            stop = true;
+            {
+                lock_guard<mutex> lock(search_mutex);
+                stop = true;
+            }
+            search_changed.notify_all();
         }
 
         inline void reset() {
             tt_table.clear();
+            // memset 0 works since these are always based on comparisons
             memset(killers, 0, sizeof(killers));
             memset(countermoves, 0, sizeof(countermoves));
             memset(history, 0, sizeof(history));
-            memset(pv, 0, sizeof(pv));
+
+            for (auto &line : pv) {
+                std::fill(std::begin(line), std::end(line), Moves{});
+            }
             memset(pv_len, 0, sizeof(pv_len));
         }
 };
