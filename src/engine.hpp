@@ -2,7 +2,7 @@
 #include <cstring>
 #include <math.h>
 #include <atomic>
-#include <unordered_map>
+#include <optional>
 #include <condition_variable>
 #include <mutex>
 
@@ -16,7 +16,7 @@ constexpr int MAX_DEPTH = 64;
 constexpr int MAX_TIME = 300000000;
 constexpr int TIME_DIVIDER = 35;
 constexpr int OVERHEAD_TIME = 25;
-constexpr int DEFUALT_TT_MB = 128;
+constexpr size_t DEFAULT_TT_MB = 128;
 constexpr int QUIESCE_MAX_DEPTH = 8;
 //Values for different pruning and reduction methods
 constexpr int REVERSE_FUTILITY_MARGIN = 100;
@@ -54,30 +54,26 @@ struct EngineLimits {
     int co_time[2], co_inc[2];
     int move_time;
     int moves_to_go, depth, mate;
-    uint64_t nodes = 0;
+    std::optional<uint64_t> nodes;
      //Constructor
     EngineLimits() {
         ponder = false, infinite = false;
         co_time[WHITE] = -1, co_time[BLACK] = -1, co_inc[WHITE] = 0, co_inc[BLACK] = 0;
         move_time = -1;
-        moves_to_go = 0, depth = 0, nodes = 0, mate = 0;
+        moves_to_go = 0, depth = 0, mate = 0;
     }  
 };
 
 //Use this structure for the transposition table
 struct TTEntry{
-    int value, depth;
-    TTFLAG flag;
+    U64 hash = EMPTY_BB;
+    uint32_t generation = 0;
+    int halfmove_clock = 0;
+    int value = 0;
+    int depth = 0;
+    TTFLAG flag = TT_ALPHA;
     Moves move;
-    TTEntry(int v, Moves m, int d, uint_fast8_t f) {
-        value = v;
-        move = m;
-        depth = d;
-        flag = f;
-    }
-    TTEntry() {}
 };
-typedef unordered_map<U64, TTEntry> TTMAP;
 
 //used to pass down info to child node
 struct NodeInfo {
@@ -94,6 +90,15 @@ struct NodeInfo {
 };
 
 class Engine{
+    bool search_aborted = false;
+    vector<TTEntry> tt_table;
+    uint32_t tt_generation = 1;
+
+    bool enter_node();
+    size_t tt_index(const Board &board) const;
+    const TTEntry *probe_tt(const Board &board) const;
+    void store_tt(const Board &board, int value, const Moves &move, int depth, TTFLAG flag, int ply);
+
     public: 
         //init
         void init_eval();
@@ -114,14 +119,10 @@ class Engine{
         int history[2][6][64]; //[turn][piece][to]
         int LMR_TABLE[MAX_DEPTH][64];
 
-        //transposition table
-        int TT_MAX_SIZE = 1e7;
-        TTMAP tt_table;
-        int set_tt_memory(TTMAP &tt_table, int megabytes);
         //engine.cpp
         //initialize engine table
-        Engine() {
-            TT_MAX_SIZE = set_tt_memory(tt_table, DEFUALT_TT_MB);
+        explicit Engine(size_t tt_megabytes = DEFAULT_TT_MB)
+            : tt_table(tt_megabytes * 1000000 / sizeof(TTEntry)) {
             for (int d = 0; d < MAX_DEPTH; d++) {
                 for (int m = 0; m < 64; m++) {
                     LMR_TABLE[d][m] = (int) (max(1, d/4));
@@ -135,8 +136,8 @@ class Engine{
         void prepare_search(const EngineLimits &limits);
         void ponderhit();
 
-        inline int quiesce(Board &board, int alpha, int beta, int depth);
-        inline int negamax(Board &board, int alpha, int beta, int depth, int ply, NodeInfo info);
+        int quiesce(Board &board, int alpha, int beta, int depth, int ply);
+        int negamax(Board &board, int alpha, int beta, int depth, int ply = 0, NodeInfo info = {});
         inline void iterative_deepening(Board& board);
         void search(Board& board, EngineLimits &limits);
 
@@ -147,7 +148,7 @@ class Engine{
         
         //eval.cpp
         int evaluation(Board &board);
-        bool is_insufficient(Board &board);
+        bool is_insufficient(const Board &board);
 
         //sort.cpp
         void score_moves(Board &board, vector<Moves> &moves, Moves tt_move, int ply, Moves prev_move);
@@ -163,7 +164,10 @@ class Engine{
         }
 
         inline void reset() {
-            tt_table.clear();
+            if (++tt_generation == 0) {
+                for (auto &entry : tt_table) {entry.generation = 0;}
+                tt_generation = 1;
+            }
             // memset 0 works since these are always based on comparisons
             memset(killers, 0, sizeof(killers));
             memset(countermoves, 0, sizeof(countermoves));

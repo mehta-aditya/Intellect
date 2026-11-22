@@ -1,5 +1,6 @@
 #include "uci.hpp"
 #include "protocol.hpp"
+#include <cctype>
 #include <limits>
 
 namespace UCI {
@@ -12,8 +13,8 @@ namespace UCI {
         if (go_thread.joinable()) {go_thread.join();}
     }
 }
-int UCI::perft(int depth){ 
-  int nodes = 0;
+uint64_t UCI::perft(int depth){
+  uint64_t nodes = 0;
   if (engine.stop) {return 0;}
 
   if (depth == 0) {return 1;}
@@ -30,7 +31,7 @@ int UCI::perft(int depth){
 }
 
 void UCI::divide(int depth) {
-  int nodes = 0, n = 0;
+  uint64_t nodes = 0;
 
   if (depth == 0) {return;}
 
@@ -38,7 +39,7 @@ void UCI::divide(int depth) {
   for (Moves &move : moves) {
     board.push(move);
     if (!board.in_check(board.turn^1)) {
-      n = perft(depth - 1);
+      const uint64_t n = perft(depth - 1);
       cout << to_uci(move) << ":" << n << endl;
       nodes += n;
     }
@@ -49,18 +50,18 @@ void UCI::divide(int depth) {
 }
 
 //change a uci string to a move
-Moves UCI::to_move(string &uci_move) {
+Moves UCI::to_move(Board &position, string uci_move) {
     //only for promotions; make the promotion piece lowercase
     if (uci_move.length() == 5){
-      uci_move[4] = char(tolower(uci_move[4])); 
+      uci_move[4] = char(tolower(static_cast<unsigned char>(uci_move[4])));
     }
     //search legal moves for same move
-    vector<Moves> moves = board.generate_psuedolegal_moves();
+    vector<Moves> moves = position.generate_psuedolegal_moves();
     for (Moves &move : moves){
         if (uci_move == to_uci(move)){
-          board.push(move);
-          bool legal = !board.in_check(board.turn^1);
-          board.pop();
+          position.push(move);
+          bool legal = !position.in_check(position.turn^1);
+          position.pop();
           if (legal) {return move;}
         }
     }
@@ -72,30 +73,35 @@ void UCI::set_position(string str) {
     stringstream is(str);
     string cin_part;
     is >> cin_part; //skip position key
-    is >> cin_part;
-    //set to starting position
+    is >> cin_part; //position type
+    string fen;
     if (cin_part == "startpos") {
-        board.set_fen(STARTING_FEN);
-        is >> cin_part; //skip the moves part
+        fen = STARTING_FEN;
+        if (is >> cin_part && cin_part != "moves") {
+            send_uci("info string Invalid position command");
+            return;
+        }
     }
-    //set to a specific fen
     else if (cin_part == "fen") {
-        string fen;
-        //go through the the fen list until we run out or hit "moves" part of string
         while (is >> cin_part && cin_part != "moves") {
             fen += cin_part + " ";
         }
-        board.set_fen(fen);
     }
-    //parse through the other moves
+
+    Board position;
+    if (!position.set_fen(fen)) {
+        send_uci("info string Invalid position FEN");
+        return;
+    }
     while (is >> cin_part) {
-        Moves move = to_move(cin_part);
+        Moves move = to_move(position, cin_part);
         if (move.from_square == NO_SQ) {
             send_uci("info string Invalid position move: " + cin_part);
-            break;
+            return;
         }
-        board.push(move);
+        position.push(move);
     }
+    board = std::move(position);
 }
 //go command
 void UCI::go(string str) {
@@ -114,7 +120,7 @@ void UCI::go(string str) {
         if (cin_part == "searchmoves") {
             limits.restrict_moves = true;
             while (index+1 < tokens.size() && find(keywords.begin(), keywords.end(), tokens[index+1]) == keywords.end()) {
-                Moves move = to_move(tokens[++index]);
+                Moves move = to_move(board, tokens[++index]);
                 if (move.from_square != NO_SQ) {limits.search_moves.push_back(move);}
             }
         }

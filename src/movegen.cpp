@@ -2,17 +2,20 @@
 
 constexpr int CASTLING_SQUARES[2][2][3] = {{{60, 61, 62}, {60, 59, 58}}, {{4, 5, 6}, {4, 3, 2}}};
 //Check if the square is attacked (useful for checking for checks)
-bool Board::is_square_attacked(int square, int color) {
+bool Board::is_square_attacked(int square, int color) const {
+  return is_square_attacked(square, color, piece_co[WHITE] | piece_co[BLACK], EMPTY_BB);
+}
+
+bool Board::is_square_attacked(int square, int color, U64 blockers, U64 removed_pawn) const {
   U64 attack_board;
   int opp_col = color^1;
-  U64 both_blockers = piece_co[color] | piece_co[opp_col];
   //diag attacks
-  attack_board = Attacks::get_diag_attacks(square, both_blockers);
+  attack_board = Attacks::get_diag_attacks(square, blockers);
   if (attack_board & (piece_boards[opp_col][BISHOP_I] | piece_boards[opp_col][QUEEN_I])) {
     return true;
   }
   //line attacks
-  attack_board = Attacks::get_line_attacks(square, both_blockers);
+  attack_board = Attacks::get_line_attacks(square, blockers);
   if (attack_board & (piece_boards[opp_col][ROOK_I] | piece_boards[opp_col][QUEEN_I])) {
     return true;
   }
@@ -23,7 +26,7 @@ bool Board::is_square_attacked(int square, int color) {
   }
   //pawn attacks
   attack_board = Attacks::PAWN_ATTACKS[color][square];
-  if (attack_board & piece_boards[opp_col][PAWN_I]) {
+  if (attack_board & piece_boards[opp_col][PAWN_I] & ~removed_pawn) {
     return true;
   }
 
@@ -37,11 +40,10 @@ bool Board::is_square_attacked(int square, int color) {
 }
 //gets all the pieces that are attacking a specific square
 U64 Board::attackers_to(int square, int color, U64 blockers) {
-  U64 attack_board;
   int opp_col = color^1;
 
   //pawn attacks
-  attack_board |= Attacks::PAWN_ATTACKS[opp_col][square] & piece_boards[color][PAWN_I];
+  U64 attack_board = Attacks::PAWN_ATTACKS[opp_col][square] & piece_boards[color][PAWN_I];
 
   //knight attacks
   attack_board |= Attacks::KNIGHT_ATTACKS[square] & piece_boards[color][KNIGHT_I];
@@ -155,7 +157,7 @@ void Board::generate_piece_quiets(vector<Moves>& move_list){
   //double pawn push 
   while (double_attack_board) {
     to_square = pop_lsb(&double_attack_board);
-    from_square = to_square + (pawn_shift << 1);
+    from_square = to_square + 2 * pawn_shift;
     move_list.push_back(Moves(from_square, to_square, PAWN_I, DOUBLE_PAWN_F));
   }
 
@@ -314,4 +316,14 @@ vector<Moves> Board::generate_psuedolegal_moves(){
   generate_castling_moves(move_list);
   generate_piece_quiets(move_list);
   return move_list;
+}
+
+bool Board::has_legal_move(const vector<Moves> &moves) {
+  for (const Moves &move : moves) {
+    push(move);
+    bool legal = !in_check(turn ^ 1);
+    pop();
+    if (legal) {return true;}
+  }
+  return false;
 }

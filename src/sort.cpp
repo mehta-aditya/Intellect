@@ -59,6 +59,9 @@ void Engine::score_quiesce_moves(Board &board, vector<Moves> &moves, Moves tt_mo
             move.captured = board.piece_at(move.to_square, board.turn^1);
             move.order = PROMOTION_O + PIECE_VALUES[move.promoted] + MVV_LVA_TABLE[move.captured][move.piece];
         }
+        else if (move.flag == PROMOTE_F) {
+            move.order = PROMOTION_O + PIECE_VALUES[move.promoted];
+        }
     }
 }
 
@@ -73,13 +76,10 @@ bool Engine::see(Board &board, Moves move, int threshold){
     if (value < 0) {return false;}
     value -= PIECE_VALUES[move.piece];
     if (value >= 0) {return true;}
-    int depth = 0;
-    int from_square = move.from_square, to_square = move.to_square;
     U64 blockers = board.piece_co[WHITE] | board.piece_co[BLACK];
     //play the move
     blockers ^= SQUARES_BB[move.from_square];
     blockers |= SQUARES_BB[move.to_square];
-    if (move.flag == EN_PASSANT_F) {blockers ^= SQUARES_BB[board.ep_square];}
     int captured;
     U64 temp;
     U64 attack_board = (board.attackers_to(move.to_square, board.turn, blockers) | board.attackers_to(move.to_square, color, blockers)) & blockers;

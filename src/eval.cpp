@@ -2,7 +2,6 @@
 #include "engine.hpp"
 #include "attacks.hpp"
 
-U64 DOUBLED_MASK[64];
 U64 ISOLATED_MASK[64];
 U64 PASSED_MASK[2][64];
 U64 HALF_BOARD[2];
@@ -19,7 +18,6 @@ void Engine::init_eval(){
          ((Attacks::FILES_BB[square&7] & ~Attacks::FILES_BB[0]) >> 1);
 
         ISOLATED_MASK[square] = PASSED_MASK[WHITE][square] & ~Attacks::FILES_BB[square&7];
-        DOUBLED_MASK[square] = Attacks::FILES_BB[square&7];
 
         int rank = square/8;
         //white
@@ -73,7 +71,7 @@ int Engine::evaluation(Board &board){
                     //doubled pawn eval
                     if (p == PAWN_I) {
                         //doubled pawn values
-                        if (DOUBLED_MASK[square] & board.piece_boards[c][PAWN_I]) {
+                        if (board.is_doubled_pawn(square, c)) {
                             mg_value[c] -= MG_DOUBLED_VALUE;
                             eg_value[c] -= EG_DOUBLED_VALUE;
                         }
@@ -136,27 +134,20 @@ int Engine::evaluation(Board &board){
 
     int phase = (game_phase * 256 + (MAX_PHASE / 2)) / MAX_PHASE;
     value = ((mg_value[WHITE]-mg_value[BLACK]) * phase + (eg_value[WHITE]-eg_value[BLACK]) * (256-phase))/256;
+    constexpr int max_eval = MATE_V - MAX_DEPTH - 1;
+    value = std::clamp(value, -max_eval, max_eval);
     return (board.turn == WHITE) ? value : -value;
 }
 
 //checks for most common cases of insufficient material
-bool Engine::is_insufficient(Board &board) {
-    U64 no_kings = (board.piece_co[WHITE] & ~board.piece_boards[WHITE][KING_I]) |
-                    (board.piece_co[BLACK] & ~board.piece_boards[BLACK][KING_I]);
-    
-    //NK v K
-    if (!(no_kings & ~board.piece_boards[WHITE][KNIGHT_I])) {
-        return true;
-    }   
-    else if (!(no_kings & ~board.piece_boards[BLACK][KNIGHT_I])) {
-        return true;
-    }  
-    //BK v K
-    else if (!(no_kings & ~board.piece_boards[WHITE][BISHOP_I])) {
-        return true;
-    }  
-    else if (!(no_kings & ~board.piece_boards[BLACK][BISHOP_I])) {
-        return true;
-    }  
-    return false;
+bool Engine::is_insufficient(const Board &board) {
+    const U64 non_kings = (board.piece_co[WHITE] | board.piece_co[BLACK]) &
+                           ~(board.piece_boards[WHITE][KING_I] | board.piece_boards[BLACK][KING_I]);
+    const U64 bishops = board.piece_boards[WHITE][BISHOP_I] | board.piece_boards[BLACK][BISHOP_I];
+    const U64 knights = board.piece_boards[WHITE][KNIGHT_I] | board.piece_boards[BLACK][KNIGHT_I];
+    if (non_kings & ~(bishops | knights)) {return false;}
+    if (Attacks::count_bits(non_kings) <= 1) {return true;}
+
+    constexpr U64 light_squares = 0xAA55AA55AA55AA55ULL;
+    return !knights && (!(bishops & light_squares) || !(bishops & ~light_squares));
 }

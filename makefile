@@ -1,37 +1,51 @@
-CC = g++ 
-PROF=-pg
-CFLAGS=-Ofast -march=native
-ODIR=bin
-SDIR=src
-TOOLDIR=tools
-OFILES = board.o attacks.o engine.o eval.o move.o movegen.o sort.o uci.o misc.o main.o 
-RM = del
+CXX = g++
+CXXFLAGS = -std=c++17 -Ofast -march=native
+ODIR = bin
+SDIR = src
 
+ifeq ($(OS),Windows_NT)
+EXEEXT = .exe
+endif
 
-SOURCES = $(wildcard *.cpp */*.cpp */*/*.cpp)
-HEADERS = $(wildcard *.hpp */*.hpp */*/*.hpp)
-OBJECTS = $(addprefix $(ODIR)/, $(OFILES))
-#OBJECTS += $(TOOLDIR)/misc.o
-#HEADERS = $(addprefix $(SDIR)/, $(HFILES))
+HEADERS = $(wildcard $(SDIR)/*.hpp $(SDIR)/tools/*.hpp)
+OFILES = board.o attacks.o engine.o eval.o move.o movegen.o sort.o uci.o misc.o main.o
+OBJECTS = $(addprefix $(ODIR)/,$(OFILES))
+TARGET = intellect$(EXEEXT)
+TESTING_TARGET = $(ODIR)/intellect_test$(EXEEXT)
+TEST_OBJECTS = $(filter-out $(ODIR)/main.o $(ODIR)/uci.o,$(OBJECTS))
 
-TARGET = intellect
-TESTING_TARGET = intellect_test
+.PHONY: all test intellect_test clean
 all: $(TARGET)
+
+$(TARGET): $(OBJECTS)
+	$(CXX) $(CXXFLAGS) $(OBJECTS) -o "$@"
+
+$(TESTING_TARGET): $(TEST_OBJECTS) tests/regression.cpp
+	$(CXX) $(CXXFLAGS) -I$(SDIR) tests/regression.cpp $(TEST_OBJECTS) -o "$@"
+
+intellect_test: $(TESTING_TARGET)
+
+test: $(TARGET) $(TESTING_TARGET)
+	"$(TESTING_TARGET)"
+	python tests/uci_regression.py "$(TARGET)"
 
 $(OBJECTS): $(HEADERS)
 
-$(TARGET): $(OBJECTS)
-	$(CC) $(CFLAGS) $(OBJECTS) -o $(TARGET) 
-	
-$(TESTING_TARGET): $(OBJECTS)
-	$(CC) $(CFLAGS) $(OBJECTS) -o $(TESTING_TARGET) 
+$(ODIR)/%.o: $(SDIR)/%.cpp | $(ODIR)
+	$(CXX) $(CXXFLAGS) -c "$<" -o "$@"
 
-$(ODIR)/%.o : $(SDIR)/%.cpp
-	$(CC) $(CFLAGS) -c $< -o $@
+$(ODIR)/%.o: $(SDIR)/tools/%.cpp | $(ODIR)
+	$(CXX) $(CXXFLAGS) -c "$<" -o "$@"
 
-$(ODIR)/%.o : $(SDIR)/$(TOOLDIR)/%.cpp
-	$(CC) $(CFLAGS) -c $< -o $@
-
-
+$(ODIR):
+ifeq ($(OS),Windows_NT)
+	mkdir "$(subst /,\,$@)"
+else
+	mkdir -p "$@"
+endif
 clean:
-	$(RM) $(ODIR)\*.o
+ifeq ($(OS),Windows_NT)
+	if exist "$(subst /,\,$(ODIR))\*.o" del /Q "$(subst /,\,$(ODIR))\*.o"
+else
+	$(RM) "$(ODIR)"/*.o
+endif

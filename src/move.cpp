@@ -1,6 +1,6 @@
-#include "board.hpp"
-#include "eval.hpp"
+#include "attacks.hpp"
 #include "zobrist.hpp"
+#include <limits>
 
 //Gets the piece at a square from the bitboards
 int Board::piece_at(int square, int color){
@@ -61,6 +61,29 @@ inline void Board::nz_move_piece(int from, int to, int color, int type) {
     piece_list[color][to] = type;
 }
 
+void Board::set_en_passant(int square) {
+    const int opponent = turn ^ 1;
+    const U64 captured = SQUARES_BB[square + (turn == WHITE ? 8 : -8)];
+    const U64 occupied = (piece_co[WHITE] | piece_co[BLACK] | SQUARES_BB[square]) & ~captured;
+    const int king = get_lsb(piece_boards[turn][KING_I]);
+    U64 candidates = Attacks::PAWN_ATTACKS[opponent][square] & piece_boards[turn][PAWN_I];
+    while (candidates) {
+        const int from = pop_lsb(&candidates);
+        if (!is_square_attacked(king, turn, occupied & ~SQUARES_BB[from], captured)) {
+            ep_square = square;
+            zobrist_hash ^= EP_ZOBRIST[square & 7];
+            return;
+        }
+    }
+}
+
+void Board::remove_castling_right(int color, int side) {
+    if (castling_rights[color][side]) {
+        castling_rights[color][side] = false;
+        zobrist_hash ^= CASTLING_ZOBRIST[color][side];
+    }
+}
+
 //play the move
 void Board::push(Moves move){
     int opp_col = turn ^ 1;
@@ -111,8 +134,6 @@ void Board::push(Moves move){
         //Double Pawn Push flag (needed to update en passant square)
         case DOUBLE_PAWN_F:
             move_piece(move.from_square, move.to_square, turn, move.piece);
-            turn == WHITE ? ep_square = move.to_square + 8 : ep_square = move.to_square - 8;
-            zobrist_hash ^= EP_ZOBRIST[(ep_square & 7)];
             break;
         
         
@@ -120,28 +141,12 @@ void Board::push(Moves move){
         case KS_F:
             move_piece(move.from_square, move.to_square, turn, move.piece);
             move_piece(move.to_square+1, move.from_square+1, turn, ROOK_I);
-            if (castling_rights[turn][KINGSIDE_I]) {
-                castling_rights[turn][KINGSIDE_I] = false;
-                zobrist_hash ^= CASTLING_ZOBRIST[turn][KINGSIDE_I];
-            }
-            if (castling_rights[turn][QUEENSIDE_I]) {
-                castling_rights[turn][QUEENSIDE_I] = false;
-                zobrist_hash ^= CASTLING_ZOBRIST[turn][KINGSIDE_I];
-            }
             break;
         
         //Queenside Castle flag
         case QS_F:
             move_piece(move.from_square, move.to_square, turn, move.piece);
             move_piece(move.to_square-2, move.from_square-1, turn, ROOK_I);
-            if (castling_rights[turn][KINGSIDE_I]) {
-                castling_rights[turn][KINGSIDE_I] = false;
-                zobrist_hash ^= CASTLING_ZOBRIST[turn][KINGSIDE_I];
-            }
-            if (castling_rights[turn][QUEENSIDE_I]) {
-                castling_rights[turn][QUEENSIDE_I] = false;
-                zobrist_hash ^= CASTLING_ZOBRIST[turn][KINGSIDE_I];
-            }
             break;
     }
 
@@ -149,45 +154,23 @@ void Board::push(Moves move){
     //Rooks moved or captured check
     //h1 rook
     if (castling_rights[WHITE][KINGSIDE_I] && !(piece_boards[WHITE][ROOK_I] & SQUARES_BB[63])) {
-        castling_rights[WHITE][KINGSIDE_I] = false;
-        zobrist_hash ^= CASTLING_ZOBRIST[WHITE][KINGSIDE_I];
+        remove_castling_right(WHITE, KINGSIDE_I);
     }
     //a1 rook
     if (castling_rights[WHITE][QUEENSIDE_I] && !(piece_boards[WHITE][ROOK_I] & SQUARES_BB[56])) {
-        castling_rights[WHITE][QUEENSIDE_I] = false;
-        zobrist_hash ^= CASTLING_ZOBRIST[WHITE][QUEENSIDE_I];
+        remove_castling_right(WHITE, QUEENSIDE_I);
     }
     //h8 rook
     if (castling_rights[BLACK][KINGSIDE_I] && !(piece_boards[BLACK][ROOK_I] & SQUARES_BB[7])) {
-        castling_rights[BLACK][KINGSIDE_I] = false;
-        zobrist_hash ^= CASTLING_ZOBRIST[BLACK][KINGSIDE_I];
+        remove_castling_right(BLACK, KINGSIDE_I);
     }
     //a8 rook
     if (castling_rights[BLACK][QUEENSIDE_I] && !(piece_boards[BLACK][ROOK_I] & SQUARES_BB[0])) {
-        castling_rights[BLACK][QUEENSIDE_I] = false;
-        zobrist_hash ^= CASTLING_ZOBRIST[BLACK][QUEENSIDE_I];
+        remove_castling_right(BLACK, QUEENSIDE_I);
     }
-    //white king moved
-    if (!(piece_boards[WHITE][KING_I] & SQUARES_BB[60])) {
-        if (castling_rights[WHITE][KINGSIDE_I]) {
-            castling_rights[WHITE][KINGSIDE_I] = false;
-            zobrist_hash ^= CASTLING_ZOBRIST[WHITE][KINGSIDE_I];
-        }
-        if (castling_rights[WHITE][QUEENSIDE_I]) {
-            castling_rights[WHITE][QUEENSIDE_I] = false;
-            zobrist_hash ^= CASTLING_ZOBRIST[WHITE][KINGSIDE_I];
-        }
-    }
-    //black king moved
-    if (!(piece_boards[BLACK][KING_I] & SQUARES_BB[4])) {
-        if (castling_rights[BLACK][KINGSIDE_I]) {
-            castling_rights[BLACK][KINGSIDE_I] = false;
-            zobrist_hash ^= CASTLING_ZOBRIST[BLACK][KINGSIDE_I];
-        }
-        if (castling_rights[BLACK][QUEENSIDE_I]) {
-            castling_rights[BLACK][QUEENSIDE_I] = false;
-            zobrist_hash ^= CASTLING_ZOBRIST[BLACK][KINGSIDE_I];
-        }
+    if (move.piece == KING_I) {
+        remove_castling_right(turn, KINGSIDE_I);
+        remove_castling_right(turn, QUEENSIDE_I);
     }
     pos.move = move;
     pos.halfmove_clock = halfmove_clock;
@@ -198,9 +181,12 @@ void Board::push(Moves move){
     if (move.piece == PAWN_I || move.flag == CAPTURE_F || move.flag == PROMOTE_CAP_F) {
         halfmove_clock = 0;
     }
-    else {halfmove_clock++;}
+    else if (halfmove_clock < std::numeric_limits<int>::max()) {halfmove_clock++;}
     
     zobrist_hash ^= TURN_ZOBRIST;
+    if (move.flag == DOUBLE_PAWN_F) {
+        set_en_passant((move.from_square + move.to_square) / 2);
+    }
 }
 
 //unmake the move
@@ -274,14 +260,17 @@ void Board::pop(){
 void Board::push_null(){
     //switch the side moving
     position_history.push(Position(ep_square, zobrist_hash));
+    ++null_move_depth;
     turn ^= 1; 
     zobrist_hash ^= TURN_ZOBRIST;
+    if (ep_square != NO_SQ) {zobrist_hash ^= EP_ZOBRIST[ep_square & 7];}
     ep_square = NO_SQ;
 }
 void Board::pop_null(){
     //switch the side moving
     Position pos = position_history.top();
     position_history.pop();
+    --null_move_depth;
     turn ^= 1; 
     ep_square = pos.ep_square;
     zobrist_hash = pos.zobrist_hash;

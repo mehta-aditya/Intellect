@@ -16,13 +16,22 @@ inline void Engine::update_pv(Moves &move, int ply) {
 //check engine limits
 inline bool Engine::check_limits() {
     if (stop) {return true;}
-    if (active_limits.nodes && nodes >= active_limits.nodes) {return true;}
+    if (active_limits.nodes && nodes >= *active_limits.nodes) {return true;}
     if (active_limits.infinite || pondering) {return false;}
     auto clock_start = start_time;
     if (active_limits.ponder) {
         clock_start = time_point<steady_clock>(milliseconds(ponder_start.load()));
     }
     return duration_cast<milliseconds>(steady_clock::now() - clock_start).count() >= time_for_move;
+}
+
+bool Engine::enter_node() {
+    if (check_limits()) {
+        search_aborted = true;
+        return false;
+    }
+    ++nodes;
+    return true;
 }
 
 void Engine::prepare_search(const EngineLimits &limits) {
@@ -50,102 +59,132 @@ bool Engine::allowed_root_move(Moves move) {
     return false;
 }
 
-int Engine::set_tt_memory(TTMAP &tt_table, int megabytes) {
-    auto entry_size = sizeof(U64) + sizeof(TTEntry) + sizeof(void*);
-    auto bucket_size = sizeof(void*);
-    auto admin_size = 3 * sizeof(void*) + sizeof(size_t);
-    int entries = megabytes * 1e6 - tt_table.max_bucket_count() * bucket_size - admin_size;
-    entries /= entry_size;
-    return entries;
+namespace {
+constexpr int FIFTY_MOVE_PLIES = 100;
+
+int adjust_mate_score(int value, int ply) {
+    if (value >= MATE_V - MAX_DEPTH) {return value + ply;}
+    if (value <= -MATE_V + MAX_DEPTH) {return value - ply;}
+    return value;
 }
 
-//quiesce search (run till position is stable)
-inline int Engine::quiesce(Board &board, int alpha, int beta, int depth = QUIESCE_MAX_DEPTH) {
-    if (check_limits()) {return 0;}
-    int capture_moves = 0;
-    int value;
-    Moves best_m, tt_move;
-    int best_v = -MAX_V;
-    bool is_pv = beta - alpha != 1;
-    TTFLAG flag = TT_ALPHA;
-    //count nodes
-    nodes++;
-    
-    //if this quiesce is really deep then just return eval
-    if (depth <= 0) {return evaluation(board);} 
+bool can_claim_draw(const Board &board) {
+    return !board.in_null_search() &&
+           (board.halfmove_clock >= FIFTY_MOVE_PLIES || board.is_repetition());
+}
+}
 
-    //check transposition table: if it is not root, 
-    if(!is_pv && tt_table.find(board.zobrist_hash) != tt_table.end()) {   
-        if(tt_table[board.zobrist_hash].flag == TT_EXACT) {return tt_table[board.zobrist_hash].value;}
-        else if (tt_table[board.zobrist_hash].flag == TT_ALPHA && tt_table[board.zobrist_hash].value <= alpha) {return tt_table[board.zobrist_hash].value;}
-        else if (tt_table[board.zobrist_hash].flag == TT_BETA && tt_table[board.zobrist_hash].value >= beta) {return tt_table[board.zobrist_hash].value;}
-        tt_move = (tt_table[board.zobrist_hash].move);
+size_t Engine::tt_index(const Board &board) const {
+    const U64 key = board.zobrist_hash ^ (0x9e3779b97f4a7c15ULL * board.halfmove_clock);
+    return key % tt_table.size();
+}
+
+const TTEntry *Engine::probe_tt(const Board &board) const {
+    if (tt_table.empty() || board.in_null_search()) {return nullptr;}
+    const TTEntry &entry = tt_table[tt_index(board)];
+    if (entry.generation == tt_generation && entry.hash == board.zobrist_hash &&
+        entry.halfmove_clock == board.halfmove_clock) {
+        return &entry;
+    }
+    return nullptr;
+}
+
+void Engine::store_tt(const Board &board, int value, const Moves &move, int depth, TTFLAG flag, int ply) {
+    if (tt_table.empty() || board.in_null_search()) {return;}
+    const TTEntry *previous = probe_tt(board);
+    if (previous && previous->depth > depth) {return;}
+
+    tt_table[tt_index(board)] = {board.zobrist_hash, tt_generation, board.halfmove_clock,
+                                adjust_mate_score(value, ply), depth, flag, move};
+}
+
+int Engine::quiesce(Board &board, int alpha, int beta, int depth, int ply) {
+    if (!enter_node()) {return 0;}
+    pv_len[ply] = ply;
+
+    const bool in_check = board.in_check(board.turn);
+    if (is_insufficient(board)) {return DRAW_V;}
+    const bool claim_draw = can_claim_draw(board);
+    // A quiet move can make a draw claim available on the next ply.
+    const bool rule50_moves = !board.in_null_search() && board.halfmove_clock == FIFTY_MOVE_PLIES - 1;
+    const bool search_all_moves = in_check || rule50_moves;
+    const bool is_pv = beta - alpha != 1;
+    const int tt_depth = min(depth, QUIESCE_MAX_DEPTH) - QUIESCE_MAX_DEPTH;
+    Moves tt_move;
+    if (const TTEntry *entry = probe_tt(board); entry && !claim_draw) {
+        tt_move = entry->move;
+        if (!is_pv && entry->depth >= tt_depth) {
+            const int value = adjust_mate_score(entry->value, -ply);
+            if (entry->flag == TT_EXACT ||
+                (entry->flag == TT_ALPHA && value <= alpha) ||
+                (entry->flag == TT_BETA && value >= beta)) {
+                return value;
+            }
+        }
     }
 
-    int stand_pat = evaluation(board);
+    vector<Moves> moves = board.generate_psuedolegal_moves();
+    if (!board.has_legal_move(moves)) {return in_check ? -MATE_V + ply : DRAW_V;}
+    if (claim_draw) {return DRAW_V;}
+    if (ply >= MAX_DEPTH - 1) {return evaluation(board);}
 
-    //eval pruning for quiesce search
-    //if the static eval is above beta we don't need to keep searching
-    if (stand_pat >= beta) {return stand_pat;}
-    
-    //delta pruning
-    //if we cannot improve our position even with a massive gain then this node can be pruned
-    if (stand_pat + DELTA_MARGIN < alpha) {return stand_pat;}
-
-    if (stand_pat > alpha) {alpha = stand_pat;}
-    best_v = stand_pat;
-    //iterate through moves
-    vector<Moves> moves;
-    moves.reserve(MOVE_LIST_RESERVE);
-    board.generate_piece_captures(moves);
-    score_quiesce_moves(board, moves, tt_move);
+    const int original_alpha = alpha;
+    int best_v = -MAX_V;
+    Moves best_m;
+    if (!search_all_moves) {
+        best_v = evaluation(board);
+        if (depth <= 0 || best_v >= beta) {return best_v;}
+        const auto is_promotion = [](const Moves &move) {return move.promoted > PAWN_I;};
+        if (best_v + DELTA_MARGIN < alpha &&
+            none_of(moves.begin(), moves.end(), is_promotion)) {
+            return best_v;
+        }
+        alpha = max(alpha, best_v);
+        moves.erase(remove_if(moves.begin(), moves.end(), [&](const Moves &move) {
+            return !move.is_capture() && !is_promotion(move);
+        }), moves.end());
+        score_quiesce_moves(board, moves, tt_move);
+    } else {
+        score_moves(board, moves, tt_move, ply, Moves{});
+    }
     sort(moves.begin(), moves.end(), move_sort());
-    //run through capture moves
+
     for (Moves &move : moves) {
-        //static engine evaluation pruning (SEE pruning)
-        //this prunes bad captures right away
-        if (!see(board, move, 0)) {continue;}
-        board.push(move); // play move
-        //check move legality; if it isn't legal skip the move
-        if(board.in_check(board.turn^1)) {
+        if (!search_all_moves && move.is_capture() && move.promoted <= PAWN_I && !see(board, move, 0)) {
+            continue;
+        }
+        board.push(move);
+        if (board.in_check(board.turn ^ 1)) {
             board.pop();
             continue;
         }
-        capture_moves++;
-        value = -quiesce(board, -beta, -alpha, depth-1);
+        const int value = -quiesce(board, -beta, -alpha, depth - 1, ply + 1);
         board.pop();
-        if (check_limits()) {return 0;}
-        //alpha beta pruning
+        if (search_aborted) {return 0;}
+
         if (value > best_v) {
             best_v = value;
             best_m = move;
-            if (value >= beta) {
-                flag = TT_BETA;
-                break;
-            }
-            if (value > alpha) {
-                flag = TT_EXACT;
-                alpha = value;
-            }
-        }        
+        }
+        if (value >= beta) {break;}
+        if (value > alpha) {
+            alpha = value;
+            update_pv(move, ply);
+        }
     }
 
-    //store transposition table values
-    if (tt_table.size() >= TT_MAX_SIZE) {
-        tt_table.erase(tt_table.begin());
-    }
-    tt_table[board.zobrist_hash] = TTEntry(best_v, best_m, 0, flag);
-
+    const TTFLAG flag = best_v >= beta ? TT_BETA : best_v > original_alpha ? TT_EXACT : TT_ALPHA;
+    store_tt(board, best_v, best_m, tt_depth, flag, ply);
     return best_v;
 }
 
+
 //run a negamax (PVS) search
-inline int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply=0, NodeInfo info = NodeInfo()) {
-    if (check_limits()) {return 0;}
-    if (ply >= MAX_DEPTH-1) {
-        pv_len[ply] = ply;
-        return evaluation(board);
+int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply, NodeInfo info) {
+    if (depth <= 0 || ply >= MAX_DEPTH - 1) {
+        return quiesce(board, alpha, beta, QUIESCE_MAX_DEPTH, ply);
     }
+    if (!enter_node()) {return 0;}
     int value;
     int best_v = -MAX_V;
     Moves best_m, tt_move;
@@ -169,69 +208,58 @@ inline int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply
 
     pv_len[ply] = ply;
 
-    //Check for draw (threefold repition, 50 move and insufficient material)
-    if (board.is_repetition() || is_insufficient(board) || (board.halfmove_clock >= 100 && !in_check)) {
+    if (is_insufficient(board)) {return DRAW_V;}
+    if (can_claim_draw(board)) {
+        if (in_check && !board.has_legal_move(board.generate_psuedolegal_moves())) {
+            return -MATE_V + ply;
+        }
         return DRAW_V;
     }
 
-    //eval/quiesce
-    if (depth <= 0) {
-        //search extension for being in check
-        if (in_check) {depth++;}
-        //get eval
-        else {return quiesce(board, alpha, beta);}   
-    }
-    //count node
-    nodes++;
-    //checks if the position is in the transposition table
-    bool is_tt = tt_table.find(board.zobrist_hash) != tt_table.end(); 
-    //check transposition table if the position has appeared before
-    TTEntry tt_entry;
-    if(is_tt) {
-        tt_entry = tt_table[board.zobrist_hash];
-        if(ply && !is_pv && tt_entry.depth >= depth) {   
-            if(tt_entry.flag == TT_EXACT) {return tt_entry.value;}
-            else if (tt_entry.flag == TT_ALPHA && tt_entry.value <= alpha) {return tt_entry.value;}
-            else if (tt_entry.flag == TT_BETA && tt_entry.value >= beta) {return tt_entry.value;}   
-            tt_move = (tt_entry.move);
+    const TTEntry *tt_entry = probe_tt(board);
+    if (tt_entry) {
+        tt_move = tt_entry->move;
+        if (ply && !is_pv && tt_entry->depth >= depth) {
+            const int tt_value = adjust_mate_score(tt_entry->value, -ply);
+            if (tt_entry->flag == TT_EXACT ||
+                (tt_entry->flag == TT_ALPHA && tt_value <= alpha) ||
+                (tt_entry->flag == TT_BETA && tt_value >= beta)) {
+                return tt_value;
+            }
         }
-    }   
+    }
 
     //IID reduction technique/IIR
     //If there was no value in transposition table and we meet other requirements we can reduce depth
-    if (depth >= 4 && !is_tt) {depth--;}
+    if (depth >= 4 && !tt_entry) {depth--;}
 
     //static evaluation of position
-    int eval;
-    //*add use of transposition table eval to enhance static eval
-    if (is_tt) {
-        eval = tt_entry.value;
-    }
-    else {
-        eval = evaluation(board);
-    }
+    const int eval = evaluation(board);
+    const bool rule50_close = board.halfmove_clock >= FIFTY_MOVE_PLIES - depth - QUIESCE_MAX_DEPTH;
 
     //reverse futility pruning/static null move pruning
     //if we are sufficiently above beta we can prune and meet requirements
-    if (!in_check && !is_pv && depth < 6
+    if (!in_check && !is_pv && !rule50_close && depth < 6
         && eval - REVERSE_FUTILITY_MARGIN * depth >= beta 
         && eval >= beta && !(beta >= MATE_V-MAX_DEPTH || beta <= -MATE_V+MAX_DEPTH)) {
-        return eval - REVERSE_FUTILITY_MARGIN * depth;
+        return board.has_legal_move(board.generate_psuedolegal_moves())
+            ? eval - REVERSE_FUTILITY_MARGIN * depth : DRAW_V;
     }
 
     //null move pruning
     //if we don't play a move but still have a good position we can prune
     // *add methods to stop zugzwang 
     int R;
-    if (null && !in_check && depth >= 3 && !is_pv && eval <= beta) {
+    if (null && !in_check && !rule50_close && depth >= 3 && !is_pv && eval <= beta) {
         R = 3 + (depth/6);
         R = min(depth-2, R);
         board.push_null();
         value = -negamax(board, -beta, -beta+1, depth-R-1, ply+1, NodeInfo(false, Moves(), eval, false));
         board.pop_null();
+        if (search_aborted) {return 0;}
         //check for beta cutoff
         if (value >= beta) {
-            return value;
+            return board.has_legal_move(board.generate_psuedolegal_moves()) ? value : DRAW_V;
         }
     } 
 
@@ -259,7 +287,7 @@ inline int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply
         }
         bool next_check = board.in_check(board.turn); //the move gave a check
         //check if a move is tactical or related to checks
-        not_tactical = move.captured == NO_PIECE && !in_check && move.promoted == PAWN_I && !next_check;
+        not_tactical = !move.is_capture() && !in_check && move.promoted == PAWN_I && !next_check;
 
         //if legal increase legal move count
         legal_moves++;  
@@ -300,12 +328,12 @@ inline int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply
         if (legal_moves > 1 || !is_pv) {  
             value = -negamax(board, -alpha-1, -alpha, depth-1-R, ply+1, NodeInfo(true, move, eval, next_check)); //search with lmr
             //research the move at full depth if late move didn't fail low
-            if (R && value > alpha) {
+            if (!search_aborted && R && value > alpha) {
                 value = -negamax(board, -alpha-1, -alpha, depth-1, ply+1, NodeInfo(true, move, eval, next_check));
             }
 
             //search again using a full window
-            if (value > alpha && value < beta) {
+            if (!search_aborted && value > alpha && value < beta) {
                 value = -negamax(board, -beta, -alpha, depth-1, ply+1, NodeInfo(true, move, eval, next_check));
             } 
         }
@@ -316,7 +344,7 @@ inline int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply
         board.pop(); //unmake move
 
         //make sure we don't have to stop
-        if (check_limits()) {return 0;}
+        if (search_aborted) {return 0;}
 
         //alpha beta pruning
         if (value > best_v) {
@@ -328,7 +356,7 @@ inline int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply
             if(value >= beta) {
                 flag = TT_BETA; //fail low
                 //update various heuristics (killer, countermove, history)
-                if (move.captured == NO_PIECE) {
+                if (!move.is_capture()) {
                     killers[1][ply] = killers[0][ply];
                     killers[0][ply] = move;
                     if (prev_move.from_square != NO_SQ && prev_move.to_square != NO_SQ) {
@@ -366,13 +394,7 @@ inline int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply
         else {return DRAW_V;}
     }
 
-    //store transposition table values
-    //make room for new tt entry
-    if (tt_table.size() >= TT_MAX_SIZE) {
-        tt_table.erase(tt_table.begin());
-    }
-    //store tt entry
-    tt_table[board.zobrist_hash] = TTEntry(best_v, (best_m), depth, flag);
+    store_tt(board, best_v, best_m, depth, flag, ply);
     
     return best_v;
 }
@@ -392,7 +414,6 @@ inline void Engine::iterative_deepening(Board& board) {
     }
     int alpha = -MAX_V, beta = MAX_V;
     int value = 0;
-    int upperbound, lowerbound;
     int delta_v = 10;
     for (int depth = 1; best_move.from_square != NO_SQ && depth <= search_depth; depth++) {
         //check engine limits
@@ -402,27 +423,19 @@ inline void Engine::iterative_deepening(Board& board) {
            value = negamax(board, alpha, beta, depth);
         }
         else {
-            while (!check_limits()) {
-                lowerbound = max(alpha, value-delta_v);
-                upperbound = min(beta, value+delta_v);
+            while (true) {
+                const int lowerbound = max(alpha, value - delta_v);
+                const int upperbound = min(beta, value + delta_v);
                 value = negamax(board, lowerbound, upperbound, depth);
-                //we failed low at root
-                if (value <= lowerbound) {
-                    upperbound = (upperbound+lowerbound)/2;
-                    lowerbound = max(value - delta_v, alpha);
+                if (search_aborted || (value > lowerbound && value < upperbound) ||
+                    (lowerbound == alpha && upperbound == beta)) {
+                    break;
                 }
-                //we failed high at root
-                else if (value >= upperbound) {
-                    upperbound = min(beta, value+delta_v);
-                }
-                else {break;}
-                //increase the window if we were outside alpha and beta
-                delta_v += delta_v/2;
+                delta_v = min(delta_v + delta_v / 2, 2 * MAX_V);
             }
         }
 
-    
-        if (check_limits()) {break;}
+        if (search_aborted) {break;}
         int elapsed_time = duration_cast<milliseconds>(steady_clock::now() - start_time).count();
 
         //print uci info
@@ -460,6 +473,7 @@ void Engine::search(Board& board, EngineLimits &limits) {
     //reset important values
     active_limits = limits;
     nodes = 0;
+    search_aborted = false;
     reset();
     //infinite
     search_depth = MAX_DEPTH-1;

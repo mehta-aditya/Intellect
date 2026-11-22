@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstring>
 #include <algorithm>
+#include <cstdint>
 
 using namespace std;
 using namespace std::chrono;
@@ -59,7 +60,7 @@ constexpr int MOVE_LIST_RESERVE = 218;
 //Structure for a move
 struct Moves {
   int from_square = NO_SQ, to_square = NO_SQ, flag = NO_FLAG, promoted = NO_PIECE, piece = NO_PIECE;
-  int order; //used for move ordering
+  int order = 0; //used for move ordering
   int captured = NO_PIECE; //captured piece
   Moves(int from = NO_SQ, int to = NO_SQ, int p = NO_PIECE, int f = NO_FLAG, int pro = PAWN_I) {
     from_square = from;
@@ -68,10 +69,12 @@ struct Moves {
     flag = f;
     promoted = pro;
   }
-  inline bool operator==(Moves other_move) {
+  bool is_capture() const {
+    return flag == CAPTURE_F || flag == PROMOTE_CAP_F || flag == EN_PASSANT_F;
+  }
+  bool operator==(const Moves &other_move) const {
     if (other_move.from_square == from_square && 
       other_move.to_square == to_square &&
-      other_move.captured == captured && 
       other_move.promoted == promoted
     ) {return true;}
     return false;
@@ -90,10 +93,10 @@ struct Piece {
 //Attributes for the position
 struct Position{
   Moves move;
-  bool castling_rights[2][2];
+  bool castling_rights[2][2] = {};
   int ep_square;
-  int halfmove_clock;
-  U64 zobrist_hash; //only for null moves
+  int halfmove_clock = 0;
+  U64 zobrist_hash = EMPTY_BB; //only for null moves
   Position(bool cr[2][2], int ep) {
     castling_rights[WHITE][KINGSIDE_I] = cr[WHITE][KINGSIDE_I];
     castling_rights[WHITE][QUEENSIDE_I] = cr[WHITE][QUEENSIDE_I];
@@ -127,12 +130,17 @@ void bb_rendering(U64 bitboard);
 
 //The chess board
 class Board {
+    int null_move_depth = 0;
+    bool is_square_attacked(int square, int color, U64 blockers, U64 removed_pawn) const;
+    void set_en_passant(int square);
+    void remove_castling_right(int color, int side);
+
   public:
     stack<Position> position_history;
     vector<U64> zobrist_history;
     int turn = WHITE;
-    bool castling_rights[2][2]; //[color][types] .//[0:White or 1: Black][0:Kingside or 1:Queenside]
-    int ep_square;
+    bool castling_rights[2][2] = {};
+    int ep_square = NO_SQ;
     int halfmove_clock = 0;
     //No Piece, WP, WN, WB, WR, WQ, WK, BP, BN, BB, BR, BQ, BK
     U64 piece_boards[2][6] = {EMPTY_BB};
@@ -142,14 +150,14 @@ class Board {
     U64 zobrist_hash = EMPTY_BB;
 
     //board.cpp
-    void set_fen(string fen_set);
+    bool set_fen(const string &fen);
     void render();
     void reset();
     //constructor 
     Board() {zobrist_history.reserve(100);}
 
     //movegen.cpp
-    bool is_square_attacked(int square, int color);
+    bool is_square_attacked(int square, int color) const;
     U64 attackers_to(int square, int color, U64 blockers);
     U64 attackers_from(int square, int color, int piece);
 
@@ -157,6 +165,8 @@ class Board {
     void generate_piece_quiets(vector<Moves>& move_list);
     void generate_piece_captures(vector<Moves>& move_list);
     vector<Moves> generate_psuedolegal_moves();
+    bool has_legal_move(const vector<Moves> &moves);
+    bool is_doubled_pawn(int square, int color) const;
 
 
     //move.cpp
@@ -173,16 +183,14 @@ class Board {
     void pop();
     void push_null();
     void pop_null();
-    inline bool in_check(int color) { 
+    inline bool in_check(int color) const {
       int square = get_lsb(piece_boards[color][KING_I]);
       return is_square_attacked(square, color);
-      //return true;
     }    
-    inline bool is_repetition() {
-      if (count(zobrist_history.begin(), zobrist_history.end(), zobrist_hash) >= 2) {
-        return true;
-      } 
-      return false;
+    bool in_null_search() const { return null_move_depth != 0; }
+    bool is_repetition() const {
+      return !in_null_search() &&
+             count(zobrist_history.begin(), zobrist_history.end(), zobrist_hash) >= 2;
     }
 };
                     

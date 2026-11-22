@@ -11,6 +11,8 @@ The interface accepts starting positions and FENs with move lists, clock control
 
 `go perft <depth>` and `render` are console diagnostics, not standard UCI commands. No configurable UCI options are currently advertised.
 
+Run the engine and UCI regression tests with `mingw32-make test`. The UCI tests use Python 3.
+
 ## Features
 ### Board Representation
 * Plain Magic Bitboards

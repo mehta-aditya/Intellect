@@ -1,5 +1,6 @@
 
 #include "misc.hpp"
+#include <limits>
 #include <cmath>
 //Starting Eval Params
 int MG_MOBILITY[6] = {0, 4, 4, 3, 1, 0, };
@@ -165,7 +166,6 @@ int KING_EDGE[64] =
 };
 
 namespace Tuner {
-U64 DOUBLED_MASK[64];
 U64 ISOLATED_MASK[64];
 U64 PASSED_MASK[2][64];
 U64 HALF_BOARD[2];
@@ -190,7 +190,6 @@ void Tuner::init_eval(){
          ((Attacks::FILES_BB[square&7] & ~Attacks::FILES_BB[0]) >> 1);
 
         ISOLATED_MASK[square] = PASSED_MASK[WHITE][square] & ~Attacks::FILES_BB[square&7];
-        DOUBLED_MASK[square] = Attacks::FILES_BB[square&7];
 
         int rank = square/8;
         //white
@@ -245,7 +244,7 @@ float Tuner::evaluation_tune(Board &board){
                     //doubled pawn eval
                     if (p == PAWN_I) {
                         //doubled pawn values
-                        if (DOUBLED_MASK[square] & board.piece_boards[c][PAWN_I]) {
+                        if (board.is_doubled_pawn(square, c)) {
                             mg_value[c] -= MG_DOUBLED_VALUE;
                             eg_value[c] -= EG_DOUBLED_VALUE;
                         }
@@ -315,17 +314,16 @@ float Tuner::evaluation_tune(Board &board){
 //mean square error used for tuner
 double Tuner::mean_square_error(float K, vector<TunerEntry> positions) {
     Board board;
-    float value;
-    double error = 0.0, result, sigmoid;
-    int pos = 1; // keeps track of position number
-    
-    for (TunerEntry entry : positions) {
-        board.set_fen(entry.fen);
-        value = evaluation_tune(board);
-        sigmoid = 1/(1 + pow(10, -K*value*0.01));
-        error += pow(entry.result - sigmoid, 2);   
+    double error = 0.0;
+    size_t count = 0;
+    for (const TunerEntry &entry : positions) {
+        if (!board.set_fen(entry.fen)) {continue;}
+        const float value = evaluation_tune(board);
+        const double sigmoid = 1 / (1 + pow(10, -K * value * 0.01));
+        error += pow(entry.result - sigmoid, 2);
+        ++count;
     }
-    return error/positions.size();
+    return count ? error / count : std::numeric_limits<double>::infinity();
 }
 
 //tune a specific parameter we pass through
@@ -430,31 +428,23 @@ double Tuner::tune_parameter(float arr[][64], int i, int j, vector<TunerEntry> p
 
 vector<TunerEntry> Tuner::read_txt_file(int positions=POSITIONS_NUM) {
     vector<TunerEntry> position_fens;
-    float value;
-    fstream fen_file; 
-    //positions.txt should have fens and at the end the game result
-    //open the file and read fens to calculate mean square error
-    int pos = 0;
-    fen_file.open("src/tools/positions.txt",ios::in);
-    if (fen_file.is_open()) {
-        string fen;
-        while(getline(fen_file, fen)){ 
-            string outcome = fen.substr(fen.length()-5, 3);
+    if (positions <= 0) {return position_fens;}
 
-            float result = std::stof(outcome);
-            if (fen.find("1-0") != std::string::npos) {result = 1.0;}
-            else if (fen.find("0-1") != std::string::npos) {result = 0.0;}
-            else {result = 0.5;}
-            fen = fen.substr(0, fen.length()-5); //remove outcome from fen 
+    ifstream file("src/tools/positions.txt");
+    const string result_marker = " c9 \"";
+    string line;
+    while (position_fens.size() < static_cast<size_t>(positions) && getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') {line.pop_back();}
+        const auto marker = line.rfind(result_marker);
+        if (marker == string::npos) {continue;}
 
-
-            fen = fen.substr(0, fen.find("\"")-3);
-            position_fens.push_back(TunerEntry(fen, result));
-            //stop if we are done with the positions
-            if (pos >= positions) {break;}
-            pos++;
-        }
-        fen_file.close(); 
+        const string outcome = line.substr(marker + result_marker.size());
+        float result;
+        if (outcome == "1-0\";") {result = 1.0f;}
+        else if (outcome == "0-1\";") {result = 0.0f;}
+        else if (outcome == "1/2-1/2\";") {result = 0.5f;}
+        else {continue;}
+        position_fens.emplace_back(line.substr(0, marker), result);
     }
     return position_fens;
 }

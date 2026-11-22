@@ -1,108 +1,115 @@
-#include "board.hpp"
-#include "eval.hpp"
+#include "attacks.hpp"
 #include "zobrist.hpp"
+#include <charconv>
+#include <string_view>
 
-//Set board position using the FEN (Forsyth–Edwards Notation)
-void Board::set_fen(string fen_set){
-  reset(); //reset the board
-
-  //Split the fen into a vector
-  vector<string> fen_list;
-  stringstream ss(fen_set);
-  string part;
-  while (ss >> part) {
-      fen_list.emplace_back(part);
-  }
-  //Parse through the fen
-  int iter = 0;
-  for(int i = 0; i < fen_list.size(); i++) {
-    //parse board fen
-    if (i == 0) {
-      for (std::string::size_type j = 0; j < fen_list[i].size(); j++) {
-        if (fen_list[i][j] == '/') {
-          continue;
-        }
-        else if (isdigit(fen_list[i][j])) {
-          int index_counter = fen_list[i][j]-48;
-          for(int k = 0; k < index_counter; k++) {
-            iter++;
-        }
-      }
-      else {
-          for(int l = WHITE; l <= BLACK; l++) { 
-            for (int m = PAWN_I; m <= KING_I; m++) {
-              if (fen_list[i][j] == FEN_PIECE_STRINGS[l][m][0]){
-                SET_BIT(piece_boards[l][m], iter);
-                piece_list[l][iter] = m;
-                zobrist_hash ^= PIECE_ZOBRIST[l][m][iter];
-                break;
-              }
-            }
-        }
-        iter++;
-      }
-    }
-  }
-    // Side to move fen
-    else if (i == 1) {
-      if (fen_list[i] == "w") {
-        turn = WHITE;
-      }
-      else {
-        turn = BLACK;
-        zobrist_hash ^= TURN_ZOBRIST; 
-      }   
-    }
-    //Castling rights fen
-    else if (i == 2) {
-      if (fen_list[i] == "-") {
-        castling_rights[0][0] = false; castling_rights[0][1] = false; castling_rights[1][0] = false; castling_rights[1][1] = false;
-      }
-      else {
-        if (fen_list[i].find("K") != string::npos) {
-          castling_rights[0][0] = true;
-          zobrist_hash ^= CASTLING_ZOBRIST[0][0];
-        } else {castling_rights[0][0] = false;}
-        if (fen_list[i].find("Q") != string::npos) {
-          castling_rights[0][1] = true;
-          zobrist_hash ^= CASTLING_ZOBRIST[0][1];
-        } else {castling_rights[0][1] = false;}
-        if (fen_list[i].find("k") != string::npos) {
-          castling_rights[1][0] = true;
-          zobrist_hash ^= CASTLING_ZOBRIST[1][0];
-        } else {castling_rights[1][0] = false;}
-        if (fen_list[i].find("q") != string::npos) {
-          castling_rights[1][1] = true;
-          zobrist_hash ^= CASTLING_ZOBRIST[1][1];
-        } else {castling_rights[1][1] = false;}
-      }
-    }
-    //Ep square fen
-    else if (i == 3) {
-      if (fen_list[i] == "-") {
-        ep_square = NO_SQ;
-      }
-      else {
-        for (int j = 0; j < 64; j++) {
-          if (SQUARES[j] == fen_list[i]) {
-            ep_square = j;
-            zobrist_hash ^= EP_ZOBRIST[j & 7];
-            break;
-          }
-        }
-      }
-    }
-    //Halfmove clock for 50 move repetition
-    else if (i == 4) {
-      halfmove_clock = stoi(fen_list[i]);
-    }
-    
-  } 
-  for (int piece = PAWN_I; piece <= KING_I; piece++) {
-    BITMASK_SET(piece_co[WHITE], piece_boards[WHITE][piece]);
-    BITMASK_SET(piece_co[BLACK], piece_boards[BLACK][piece]);
-  }
+namespace {
+bool parse_counter(const string &field, int minimum, int &value) {
+  if (field.empty() || field.front() == '-') {return false;}
+  const auto end = field.data() + field.size();
+  const auto result = std::from_chars(field.data(), end, value);
+  return result.ec == std::errc{} && result.ptr == end && value >= minimum;
 }
+}
+
+bool Board::set_fen(const string &fen) {
+  istringstream input(fen);
+  string placement, side, rights, en_passant, halfmove, fullmove, extra;
+  if (!(input >> placement >> side >> rights >> en_passant) || (side != "w" && side != "b")) {
+    return false;
+  }
+
+  Board parsed;
+  parsed.reset();
+  // The tuner also uses four-field EPD positions, which omit the counters.
+  int fullmove_number;
+  if (input >> halfmove) {
+    if (!(input >> fullmove) || (input >> extra) ||
+        !parse_counter(halfmove, 0, parsed.halfmove_clock) ||
+        !parse_counter(fullmove, 1, fullmove_number)) {
+      return false;
+    }
+  }
+
+  constexpr std::string_view pieces = "PNBRQKpnbrqk";
+  int rank = 0, file = 0;
+  bool previous_was_digit = false;
+  for (char token : placement) {
+    if (token == '/') {
+      if (file != 8 || rank == 7) {return false;}
+      ++rank;
+      file = 0;
+      previous_was_digit = false;
+    } else if (token >= '1' && token <= '8') {
+      if (previous_was_digit) {return false;}
+      file += token - '0';
+      if (file > 8) {return false;}
+      previous_was_digit = true;
+    } else {
+      const auto index = pieces.find(token);
+      if (index == std::string_view::npos || file == 8) {return false;}
+      const int color = index / 6, type = index % 6;
+      if (type == PAWN_I && (rank == 0 || rank == 7)) {return false;}
+      const int square = rank * 8 + file++;
+      SET_BIT(parsed.piece_boards[color][type], square);
+      SET_BIT(parsed.piece_co[color], square);
+      parsed.piece_list[color][square] = type;
+      parsed.zobrist_hash ^= PIECE_ZOBRIST[color][type][square];
+      previous_was_digit = false;
+    }
+  }
+  if (rank != 7 || file != 8 ||
+      Attacks::count_bits(parsed.piece_boards[WHITE][KING_I]) != 1 ||
+      Attacks::count_bits(parsed.piece_boards[BLACK][KING_I]) != 1) {
+    return false;
+  }
+
+  parsed.turn = side == "w" ? WHITE : BLACK;
+  if (parsed.turn == BLACK) {parsed.zobrist_hash ^= TURN_ZOBRIST;}
+  if (parsed.in_check(parsed.turn ^ 1)) {return false;}
+
+  constexpr std::string_view castle_tokens = "KQkq";
+  constexpr int king_squares[2] = {60, 4};
+  constexpr int rook_squares[2][2] = {{63, 56}, {7, 0}};
+  if (rights != "-") {
+    for (char token : rights) {
+      const auto index = castle_tokens.find(token);
+      if (index == std::string_view::npos) {return false;}
+      const int color = index / 2, castle_side = index % 2;
+      if (parsed.castling_rights[color][castle_side] ||
+          parsed.piece_list[color][king_squares[color]] != KING_I ||
+          parsed.piece_list[color][rook_squares[color][castle_side]] != ROOK_I) {
+        return false;
+      }
+      parsed.castling_rights[color][castle_side] = true;
+      parsed.zobrist_hash ^= CASTLING_ZOBRIST[color][castle_side];
+    }
+  }
+
+  if (en_passant != "-") {
+    const char target_rank = parsed.turn == WHITE ? '6' : '3';
+    if (en_passant.size() != 2 || en_passant[0] < 'a' || en_passant[0] > 'h' ||
+        en_passant[1] != target_rank) {
+      return false;
+    }
+    const int square = (8 - (target_rank - '0')) * 8 + en_passant[0] - 'a';
+    const int pawn_shift = parsed.turn == WHITE ? 8 : -8;
+    const U64 occupied = parsed.piece_co[WHITE] | parsed.piece_co[BLACK];
+    if (CHECK_BIT(occupied, square) || CHECK_BIT(occupied, square - pawn_shift) ||
+        parsed.piece_list[parsed.turn ^ 1][square + pawn_shift] != PAWN_I) {
+      return false;
+    }
+    parsed.set_en_passant(square);
+  }
+
+  *this = std::move(parsed);
+  return true;
+}
+
+bool Board::is_doubled_pawn(int square, int color) const {
+  return (Attacks::FILES_BB[square & 7] & piece_boards[color][PAWN_I] & ~SQUARES_BB[square]) != 0;
+}
+
 
 //Helper Function
 void Board::render(){
@@ -137,9 +144,9 @@ void Board::reset(){
   //reset all board values
   while (!position_history.empty() ){position_history.pop();}
   zobrist_history.clear();
+  null_move_depth = 0;
   turn = WHITE;
-  memset(castling_rights, true, sizeof(castling_rights[0][0]) * 2 * 2); 
-  memset(castling_rights, true, sizeof(castling_rights[0][0]) * 2 * 2); 
+  memset(castling_rights, 0, sizeof(castling_rights));
   ep_square = NO_SQ;
   halfmove_clock = 0;
   memset(piece_boards, EMPTY_BB, sizeof(piece_boards[0][0]) * 2 * 6); 

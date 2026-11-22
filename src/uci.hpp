@@ -12,8 +12,8 @@ namespace UCI {
     extern Board board;
     extern Engine engine;
     
-    Moves to_move(string &uci_move); //FIX to_uci promotion
-    int perft(int depth);
+    Moves to_move(Board &position, string uci_move);
+    uint64_t perft(int depth);
     void divide(int depth);
 
 
