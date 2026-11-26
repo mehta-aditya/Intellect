@@ -50,10 +50,13 @@ struct move_sort {
     }
 };
 
+enum class SearchProbe { Off, Width, Evaluation };
+
 struct EngineLimits {
     vector<Moves> search_moves;
     bool ponder, infinite;
     bool restrict_moves = false;
+    SearchProbe probe = SearchProbe::Off;
     int co_time[2], co_inc[2];
     int move_time;
     int moves_to_go, depth, mate;
@@ -107,7 +110,14 @@ struct NodeInfo {
 };
 
 class Engine{
+    struct ReplyHint {
+        Moves root_move;
+        Moves reply;
+        bool searched = false;
+    };
+
     bool search_aborted = false;
+    std::optional<ReplyHint> reply_hint;
     vector<Moves> move_lists[MAX_DEPTH];
     vector<TTEntry> tt_table;
     uint32_t tt_generation = 1;
@@ -117,6 +127,9 @@ class Engine{
     bool check_limits();
     int64_t elapsed_clock_time() const;
     static bool can_claim_draw(const Board &board);
+    std::optional<ReplyHint> find_probe_reply(Board &board, Moves root_move,
+                                            Moves expected_reply, uint64_t budget,
+                                            int64_t deadline);
     size_t tt_index(const Board &board) const;
     TTEntry *tt_slot(const Board &board);
     bool tt_matches(const TTEntry &entry, const Board &board, bool reuse_root_move = false) const;

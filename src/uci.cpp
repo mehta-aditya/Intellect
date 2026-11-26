@@ -8,6 +8,7 @@ namespace UCI {
     Board board;
     Engine engine = Engine();
     thread go_thread;
+    SearchProbe search_probe = SearchProbe::Off;
 
     void finish_search() {
         engine.halt();
@@ -108,6 +109,7 @@ void UCI::set_position(string str) {
 void UCI::go(string str) {
     finish_search();
     EngineLimits limits = EngineLimits();
+    limits.probe = search_probe;
     string cin_part;
     stringstream is(str);
 
@@ -193,6 +195,7 @@ void UCI::init() {
             send_uci("id author Aditya Mehta");
             send_uci("option name Hash type spin default " + to_string(DEFAULT_TT_MB) +
                      " min 1 max " + to_string(MAX_TT_MB));
+            send_uci("option name Search Probe type combo default off var off var width var evaluation");
             send_uci("uciok");
         }
         //reply to gui command
@@ -217,7 +220,13 @@ void UCI::init() {
             if (const auto last = mode.find_last_not_of(" \t\r"); last != string::npos) {
                 mode.resize(last + 1);
             }
-            if (name == "hash") {
+            if (name == "search probe") {
+                transform(mode.begin(), mode.end(), mode.begin(), lowercase);
+                if (mode == "off") {search_probe = SearchProbe::Off;}
+                else if (mode == "width") {search_probe = SearchProbe::Width;}
+                else if (mode == "evaluation") {search_probe = SearchProbe::Evaluation;}
+            }
+            else if (name == "hash") {
                 istringstream number(mode);
                 int64_t megabytes;
                 if (!(number >> megabytes) || !number.eof() ||

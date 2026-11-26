@@ -15,6 +15,8 @@ With game clocks, Intellect can stop early when its best move and score are stab
 
 The UCI `Hash` option controls the transposition table size in MB. It defaults to 16 and accepts values from 1 to 1024. Setting it allocates an empty table at the requested size.
 
+`setoption name Search Probe value width` enables an experimental bounded search for overlooked replies to the current best move. `value evaluation` runs the same probe ordered by static evaluation for comparison. The default is `off`. The probe runs during an eligible clocked or node-limited search and feeds a reply into the next regular search iteration.
+
 Run the engine and UCI regression tests with `mingw32-make test`. The UCI tests use Python 3.
 
 Run `python tests/tactical_losses.py intellect.exe` to replay positions from the calibration losses at 25,000 and 150,000 nodes. Pass `--nodes` to set other budgets. The report shows agreement with Stockfish 11's reference moves and how often Intellect repeats the move it played in the loss.

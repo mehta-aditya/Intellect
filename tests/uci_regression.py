@@ -46,6 +46,7 @@ def run(executable):
             send("uci")
             options = until("uciok")
             assert "option name Hash type spin default 16 min 1 max 1024" in options
+            assert "option name Search Probe type combo default off var off var width var evaluation" in options
             send("position startpos moves e2e4")
             send("go perft 2")
             expected = until("time ")[0]
@@ -132,6 +133,25 @@ def run(executable):
             assert until("bestmove ")[-1] == "bestmove e2e4"
             send("isready")
             until("readyok")
+
+            for mode in ("off", "evaluation", "width"):
+                send("setoption name Search Probe value " + mode)
+                send("ucinewgame")
+                send("go nodes 100000")
+                lines = until("bestmove ")
+                assert lines[-2] == "info nodes 100000", lines
+                probes = [line for line in lines if line.startswith("info string search probe ")]
+                if mode == "off":
+                    assert not probes, lines
+                else:
+                    assert len(probes) == 2, lines
+                    assert probes[1] == "info string search probe verification searched", lines
+                    words = probes[0].split()
+                    assert words[5] != "none" and 0 < int(words[7]) <= 5000 and 1 <= int(words[9]) <= 4
+
+            send("go nodes 100000 searchmoves e2e4")
+            lines = until("bestmove ")
+            assert lines[-1] == "bestmove e2e4" and not any("search probe" in line for line in lines)
 
             send("quit")
             assert engine.wait(timeout=10) == 0

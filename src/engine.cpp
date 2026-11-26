@@ -234,13 +234,14 @@ int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply, NodeI
         return DRAW_V;
     }
 
+    const bool testing_reply = ply == 1 && reply_hint && prev_move == reply_hint->root_move;
     TTEntry *slot = tt_slot(board);
     const TTEntry *tt_entry = slot && tt_matches(*slot, board, ply == 0) ? slot : nullptr;
     const bool current_tt_entry = tt_entry && tt_entry->generation == tt_generation;
     if (tt_entry) {
         // Older entries from this game contribute an ordering hint.
         tt_move = tt_entry->ordering_move();
-        if (current_tt_entry && ply && !is_pv && tt_entry->depth >= depth) {
+        if (current_tt_entry && ply && !is_pv && !testing_reply && tt_entry->depth >= depth) {
             const int tt_value = adjust_mate_score(tt_entry->value, -ply);
             if (tt_entry->flag == TT_EXACT ||
                 (tt_entry->flag == TT_ALPHA && tt_value <= alpha) ||
@@ -252,7 +253,7 @@ int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply, NodeI
 
     //IID reduction technique/IIR
     //If there was no value in transposition table and we meet other requirements we can reduce depth
-    if (depth >= 4 && !current_tt_entry) {depth--;}
+    if (depth >= 4 && !current_tt_entry && !testing_reply) {depth--;}
 
     //static evaluation of position
     const int eval = evaluation(board);
@@ -260,7 +261,7 @@ int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply, NodeI
 
     //reverse futility pruning/static null move pruning
     //if we are sufficiently above beta we can prune and meet requirements
-    if (!in_check && !is_pv && !rule50_close && depth < 6
+    if (!in_check && !is_pv && !rule50_close && !testing_reply && depth < 6
         && eval - REVERSE_FUTILITY_MARGIN * depth >= beta 
         && eval >= beta && !(beta >= MATE_V-MAX_DEPTH || beta <= -MATE_V+MAX_DEPTH)) {
         return board.has_legal_move(board.generate_psuedolegal_moves())
@@ -271,7 +272,7 @@ int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply, NodeI
     //if we don't play a move but still have a good position we can prune
     // *add methods to stop zugzwang 
     int R;
-    if (null && !in_check && !rule50_close && depth >= 3 && !is_pv && eval <= beta) {
+    if (null && !in_check && !rule50_close && !testing_reply && depth >= 3 && !is_pv && eval <= beta) {
         R = 3 + (depth/6);
         R = min(depth-2, R);
         board.push_null();
@@ -295,7 +296,7 @@ int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply, NodeI
     board.generate_psuedolegal_moves(moves);
     score_moves(board, moves, tt_move, ply, prev_move);
     const int mover = board.turn;
-    bool rank_quiets = ply > 0 && !is_pv && !in_check && depth >= 5 &&
+    bool rank_quiets = ply > 0 && !is_pv && !in_check && !testing_reply && depth >= 5 &&
         !board.in_null_search() && abs(beta) < MATE_V - MAX_DEPTH;
     const auto rank_ordinary_quiet = [&](const Moves &candidate) {
         return !candidate.is_capture() && candidate.promoted == PAWN_I &&
@@ -306,7 +307,7 @@ int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply, NodeI
     // A unique highest-scoring move can be tried before sorting the tail.
     // Keep the original move list intact so tied scores in the tail retain their order.
     size_t first = moves.size();
-    if (!is_pv && ply && moves.size() >= 8) {
+    if (!is_pv && ply && !testing_reply && moves.size() >= 8) {
         int best_order = -1;
         for (size_t index = 0; index < moves.size(); ++index) {
             const int order = moves[index].order;
@@ -324,6 +325,10 @@ int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply, NodeI
     const bool sort_later = first < moves.size();
     if (!sort_later) {
         sort(moves.begin(), moves.end(), move_sort());
+        if (testing_reply) {
+            const auto candidate = find(moves.begin(), moves.end(), reply_hint->reply);
+            if (candidate != moves.end()) {std::rotate(moves.begin(), candidate, candidate + 1);}
+        }
     }
     for (size_t index = 0; index < moves.size(); ++index) {
         if (sort_later && index == 1) {
@@ -351,6 +356,7 @@ int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply, NodeI
 
         //if legal increase legal move count
         legal_moves++;  
+        if (testing_reply && move == reply_hint->reply) {reply_hint->searched = true;}
 
         // // late move pruning (LMP)
         // // we can prune moves that are late in the node cause they are probably not as good
@@ -477,12 +483,19 @@ inline void Engine::iterative_deepening(Board& board, TimeManagement *clock) {
     }
     const int depth_limit = detect_forced_move && legal_moves == 1 ? 0 : search_depth;
     std::optional<int> previous_root_score;
+    const bool enable_probe = active_limits.probe != SearchProbe::Off &&
+        !active_limits.infinite && !active_limits.ponder && !active_limits.restrict_moves &&
+        !active_limits.mate && (active_limits.nodes || time_for_move < MAX_TIME);
+    bool probe_run = false;
     int alpha = -MAX_V, beta = MAX_V;
     int value = 0;
     int delta_v = 10;
     for (int depth = 1; best_move.from_square != NO_SQ && depth <= depth_limit; depth++) {
         //check engine limits
         if (check_limits()) {break;}
+        const uint64_t iteration_start = nodes;
+        const bool can_probe = enable_probe && !probe_run && depth >= 6 && depth < depth_limit;
+        const int64_t iteration_started_at = can_probe ? elapsed_clock_time() : 0;
         //don't use aspiration windows at low depths
         if (depth <= 5) {
            value = negamax(board, alpha, beta, depth);
@@ -500,6 +513,13 @@ inline void Engine::iterative_deepening(Board& board, TimeManagement *clock) {
             }
         }
 
+        if (reply_hint) {
+            if (!search_aborted) {
+                send_uci("info string search probe verification " +
+                         string(reply_hint->searched ? "searched" : "unreached"));
+            }
+            reply_hint.reset();
+        }
         if (search_aborted) {break;}
         int elapsed_time = duration_cast<milliseconds>(steady_clock::now() - start_time).count();
 
@@ -537,6 +557,23 @@ inline void Engine::iterative_deepening(Board& board, TimeManagement *clock) {
                 break;
             }
         }
+        if (can_probe && pv_len[0] >= 2 && abs(value) < MATE_V - MAX_DEPTH) {
+            constexpr uint64_t max_probe_nodes = 2048;
+            const auto node_limit = active_limits.nodes;
+            const uint64_t probe_nodes = node_limit ? min(max_probe_nodes, *node_limit / 20) : max_probe_nodes;
+            const int64_t time_limit = clock ? clock->nominal_time() : time_for_move;
+            const bool timed = time_limit < MAX_TIME;
+            const int64_t elapsed = elapsed_clock_time();
+            const int64_t probe_time = time_limit / 20;
+            const bool nodes_available = !node_limit || *node_limit - nodes >= probe_nodes + nodes - iteration_start;
+            const bool time_available = !timed || (probe_time > 0 &&
+                time_limit - elapsed >= probe_time + elapsed - iteration_started_at);
+            if (probe_nodes >= 64 && nodes_available && time_available && !check_limits()) {
+                probe_run = true;
+                reply_hint = find_probe_reply(board, best_move, pv[0][1], probe_nodes,
+                                              timed ? elapsed + probe_time : MAX_TIME);
+            }
+        }
     }
     //bestmove for uci
 
@@ -553,6 +590,7 @@ void Engine::search(Board& board, EngineLimits &limits) {
     active_limits = limits;
     nodes = 0;
     search_aborted = false;
+    reply_hint.reset();
     reset();
     //infinite
     search_depth = MAX_DEPTH-1;

@@ -8,7 +8,7 @@ EXEEXT = .exe
 endif
 
 HEADERS = $(wildcard $(SDIR)/*.hpp $(SDIR)/tools/*.hpp)
-OFILES = board.o attacks.o engine.o eval.o move.o movegen.o sort.o uci.o misc.o main.o
+OFILES = board.o attacks.o engine.o eval.o move.o movegen.o sort.o uci.o misc.o width_search.o main.o
 OBJECTS = $(addprefix $(ODIR)/,$(OFILES))
 TARGET = intellect$(EXEEXT)
 TESTING_TARGET = $(ODIR)/intellect_test$(EXEEXT)
