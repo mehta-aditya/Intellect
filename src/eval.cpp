@@ -6,6 +6,45 @@ U64 ISOLATED_MASK[64];
 U64 PASSED_MASK[2][64];
 U64 HALF_BOARD[2];
 
+bool PairEval::Model::load(std::istream &input) {
+    std::string version;
+    if (!(input >> version) || (version != "INTELLECT_FM8_V2" && version != "INTELLECT_FM8_HYBRID_V1")) {
+        return false;
+    }
+
+    int16_t values[2][6][64][Rank];
+    for (auto &side : values) {
+        for (auto &piece : side) {
+            for (auto &square : piece) {
+                for (int16_t &weight : square) {
+                    if (!(input >> weight) || weight < -MaxWeight || weight > MaxWeight) {return false;}
+                }
+            }
+        }
+    }
+    input >> std::ws;
+    if (!input.eof() || input.bad()) {return false;}
+
+    for (int color = WHITE; color <= BLACK; ++color) {
+        for (int type = PAWN_I; type <= KING_I; ++type) {
+            for (int square = 0; square < 64; ++square) {
+                auto &row = rows[color][type][square].values;
+                const auto &white = values[color][type][square];
+                const auto &black = values[color ^ 1][type][square ^ 56];
+                int norm_difference = 0;
+                for (int i = 0; i < Rank; ++i) {
+                    row[i] = white[i];
+                    row[Rank + i] = black[i];
+                    norm_difference += white[i] * white[i] - black[i] * black[i];
+                }
+                norm_differences[color][type][square] = norm_difference;
+            }
+        }
+    }
+    classic_base = version == "INTELLECT_FM8_HYBRID_V1";
+    return true;
+}
+
 void Engine::init_eval(){
     for (int square = 0; square < 64; square++) {
         //passed pawn mask table
@@ -35,6 +74,11 @@ void Engine::init_eval(){
 
 //simple hand crafted eval
 int Engine::evaluation(Board &board){
+    constexpr int max_eval = MATE_V - MAX_DEPTH - 1;
+    const bool use_pairs = board.has_pair_model();
+    if (use_pairs && !board.pair_uses_classic_base()) {
+        return std::clamp(board.pair_score(), -max_eval, max_eval);
+    }
     int value = 0, game_phase = 0;
     int mg_value[2] = {0,0};
     int eg_value[2] = {0,0};
@@ -134,7 +178,7 @@ int Engine::evaluation(Board &board){
 
     int phase = (game_phase * 256 + (MAX_PHASE / 2)) / MAX_PHASE;
     value = ((mg_value[WHITE]-mg_value[BLACK]) * phase + (eg_value[WHITE]-eg_value[BLACK]) * (256-phase))/256;
-    constexpr int max_eval = MATE_V - MAX_DEPTH - 1;
+    if (use_pairs) {value += board.white_pair_correction();}
     value = std::clamp(value, -max_eval, max_eval);
     return (board.turn == WHITE) ? value : -value;
 }

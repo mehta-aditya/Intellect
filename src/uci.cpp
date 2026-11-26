@@ -1,7 +1,9 @@
 #include "uci.hpp"
 #include "protocol.hpp"
 #include <cctype>
+#include <fstream>
 #include <limits>
+#include <memory>
 #include <new>
 
 namespace UCI {
@@ -9,6 +11,8 @@ namespace UCI {
     Engine engine = Engine();
     thread go_thread;
     SearchProbe search_probe = SearchProbe::Off;
+    std::unique_ptr<PairEval::Model> pair_model;
+    int eval_scale = PairEval::FullCorrection;
 
     void finish_search() {
         engine.halt();
@@ -103,6 +107,7 @@ void UCI::set_position(string str) {
         }
         position.push(move);
     }
+    position.set_pair_model(pair_model.get());
     board = std::move(position);
 }
 //go command
@@ -196,6 +201,8 @@ void UCI::init() {
             send_uci("option name Hash type spin default " + to_string(DEFAULT_TT_MB) +
                      " min 1 max " + to_string(MAX_TT_MB));
             send_uci("option name Search Probe type combo default off var off var width var evaluation");
+            send_uci("option name Eval File type string default <empty>");
+            send_uci("option name Eval Scale type spin default 100 min 0 max 100");
             send_uci("uciok");
         }
         //reply to gui command
@@ -225,6 +232,37 @@ void UCI::init() {
                 if (mode == "off") {search_probe = SearchProbe::Off;}
                 else if (mode == "width") {search_probe = SearchProbe::Width;}
                 else if (mode == "evaluation") {search_probe = SearchProbe::Evaluation;}
+            }
+            else if (name == "eval file") {
+                std::unique_ptr<PairEval::Model> loaded;
+                if (!mode.empty() && mode != "<empty>") {
+                    ifstream file(mode);
+                    loaded = std::make_unique<PairEval::Model>();
+                    if (!loaded->load(file)) {
+                        send_uci("info string Could not load Intellect FM8 weights from " + mode);
+                        continue;
+                    }
+                    loaded->correction_percent = eval_scale;
+                }
+                finish_search();
+                board.set_pair_model(loaded.get());
+                pair_model = std::move(loaded);
+                engine.new_game();
+            }
+            else if (name == "eval scale") {
+                istringstream number(mode);
+                int percent;
+                if (!(number >> percent) || !number.eof() || percent < 0 || percent > PairEval::FullCorrection) {
+                    send_uci("info string Eval Scale must be an integer from 0 to 100");
+                    continue;
+                }
+                if (percent == eval_scale) {continue;}
+                finish_search();
+                eval_scale = percent;
+                if (pair_model) {
+                    pair_model->correction_percent = percent;
+                    engine.new_game();
+                }
             }
             else if (name == "hash") {
                 istringstream number(mode);

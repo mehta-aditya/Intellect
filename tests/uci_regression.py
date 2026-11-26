@@ -1,6 +1,7 @@
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -47,6 +48,8 @@ def run(executable):
             options = until("uciok")
             assert "option name Hash type spin default 16 min 1 max 1024" in options
             assert "option name Search Probe type combo default off var off var width var evaluation" in options
+            assert "option name Eval File type string default <empty>" in options
+            assert "option name Eval Scale type spin default 100 min 0 max 100" in options
             send("position startpos moves e2e4")
             send("go perft 2")
             expected = until("time ")[0]
@@ -153,11 +156,61 @@ def run(executable):
             lines = until("bestmove ")
             assert lines[-1] == "bestmove e2e4" and not any("search probe" in line for line in lines)
 
+            send("setoption name Search Probe value off")
+            with tempfile.TemporaryDirectory(prefix="Intellect FM8 ") as directory:
+                weights = Path(directory) / "Test Model.txt"
+                weights.write_text("INTELLECT_FM8_V2\n" + "0 " * (2 * 6 * 64 * 8), encoding="ascii")
+                send(f"setoption NAME eval file VALUE {weights}")
+                send("isready")
+                assert until("readyok") == ["readyok"]
+                send("position startpos")
+                send("go depth 1 searchmoves e2e4")
+                lines = until("bestmove ")
+                assert any(line.startswith("info score cp 0 ") for line in lines), lines
+                send(f"setoption name Eval File value {weights}.missing")
+                until("info string Could not load Intellect FM8 weights")
+                send("ucinewgame")
+                send("go depth 1 searchmoves e2e4")
+                lines = until("bestmove ")
+                assert any(line.startswith("info score cp 0 ") for line in lines), lines
+                send("setoption name Eval File value <empty>")
+                send("go depth 1 searchmoves e2e4")
+                lines = until("bestmove ")
+                classic = next(line for line in lines if line.startswith("info score cp "))
+                assert not classic.startswith("info score cp 0 "), lines
+                weights.write_text("INTELLECT_FM8_HYBRID_V1\n" + "0 " * (2 * 6 * 64 * 8), encoding="ascii")
+                send(f"setoption name Eval File value {weights}")
+                send("position startpos")
+                send("go depth 1 searchmoves e2e4")
+                lines = until("bestmove ")
+                assert any(line.split()[:4] == classic.split()[:4] for line in lines), lines
+
+                rows = ["0 0 0 0 0 0 0 0\n"] * (2 * 6 * 64)
+                for piece_square in (36, 5 * 64 + 60):  # White pawn e4 and king e1.
+                    rows[piece_square] = "192 0 0 0 0 0 0 0\n"
+                weights.write_text("INTELLECT_FM8_HYBRID_V1\n" + "".join(rows), encoding="ascii")
+                send("setoption name Eval Scale value 25")
+                send(f"setoption name Eval File value {weights}")
+                base = int(classic.split()[3])
+                for percent, correction in ((25, 2), (50, 4), (100, 9), (0, 0)):
+                    send(f"setoption name Eval Scale value {percent}")
+                    send("ucinewgame")
+                    send("go depth 1 searchmoves e2e4")
+                    lines = until("bestmove ")
+                    assert any(line.split()[:4] == ["info", "score", "cp", str(base + correction)]
+                               for line in lines), (percent, lines)
+                send("setoption name Eval Scale value 101")
+                until("info string Eval Scale must be")
+
             send("quit")
             assert engine.wait(timeout=10) == 0
         finally:
             if engine.poll() is None:
                 engine.kill()
+    sample = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    stream = subprocess.run([str(executable.resolve()), "--classic-eval-stream"],
+                            input=sample + "\n" + sample + "\n", capture_output=True, text=True, check=True)
+    assert stream.stdout.splitlines() == ["INTELLECT_CLASSIC_V1", "0", "0"], stream.stdout
     print("UCI regressions passed")
 
 

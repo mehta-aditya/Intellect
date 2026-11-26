@@ -99,6 +99,109 @@ void test_fen_and_pawns() {
             "one tuning position must return one readable EPD");
 }
 
+void test_pair_evaluation() {
+    using PairEval::Rank;
+    const auto weight = [](int side, int type, int square, int factor) {
+        return ((17 * square + 43 * type + 61 * side + 113 * (factor + 1) * (square + type + 1)) % 501 - 250) / 3;
+    };
+    std::ostringstream weights;
+    for (int side = WHITE; side <= BLACK; ++side) {
+        for (int type = PAWN_I; type <= KING_I; ++type) {
+            for (int square = 0; square < 64; ++square) {
+                for (int i = 0; i < Rank; ++i) {weights << weight(side, type, square, i) << ' ';}
+            }
+        }
+    }
+    std::istringstream input("INTELLECT_FM8_V2\n" + weights.str());
+    PairEval::Model model;
+    require(model.load(input), "valid factor weights");
+    require(!model.classic_base, "the material-based model must remain selectable");
+    std::istringstream truncated("INTELLECT_FM8_V2\n100 100");
+    require(!model.load(truncated), "truncated factor weights accepted");
+
+    // Count pairs explicitly so this does not share the incremental formula.
+    const auto verify = [&](const Board &board) {
+        struct Occupant {int side, type, square;};
+        std::vector<Occupant> pieces;
+        int material = 0;
+        for (int side = WHITE; side <= BLACK; ++side) {
+            for (int type = PAWN_I; type <= KING_I; ++type) {
+                U64 remaining = board.piece_boards[side][type];
+                while (remaining) {
+                    pieces.push_back({side, type, pop_lsb(&remaining)});
+                    material += (side == WHITE ? 1 : -1) * PairEval::Material[type];
+                }
+            }
+        }
+        int64_t white = 0;
+        for (size_t a = 0; a < pieces.size(); ++a) {
+            for (size_t b = 0; b < a; ++b) {
+                const auto [c, p, s] = pieces[a];
+                const auto [d, q, t] = pieces[b];
+                for (int i = 0; i < Rank; ++i) {
+                    white += weight(c, p, s, i) * weight(d, q, t, i);
+                    white -= weight(c ^ 1, p, s ^ 56, i) * weight(d ^ 1, q, t ^ 56, i);
+                }
+            }
+        }
+        const int correction = static_cast<int>(white / (PairEval::Scale * PairEval::Scale));
+        const int score = material + std::clamp(correction, -PairEval::MaxCorrection, PairEval::MaxCorrection);
+        require(board.has_pair_model() && board.pair_score() == (board.turn == WHITE ? score : -score),
+                "incremental score differs from explicit piece pairs");
+    };
+
+    Board board;
+    board.set_pair_model(&model);
+    const auto check_line = [&](const char *fen, std::initializer_list<const char *> moves) {
+        require(board.set_fen(fen), fen);
+        verify(board);
+        for (auto move : moves) {
+            play(board, move);
+            verify(board);
+        }
+        board.push_null();
+        verify(board);
+        board.pop_null();
+        verify(board);
+        for (size_t i = 0; i < moves.size(); ++i) {
+            board.pop();
+            verify(board);
+        }
+    };
+    check_line(UCI::STARTING_FEN.c_str(), {"e2e4", "d7d5", "e4d5", "g8f6"});
+    check_line("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", {"e1g1", "e8c8"});
+    check_line("k7/3p4/8/4P3/8/8/8/4K3 b - - 0 1", {"d7d5", "e5d6"});
+    check_line("1r5k/P7/8/8/8/8/8/4K3 w - - 0 1", {"a7b8n"});
+    check_line("7k/P7/8/8/8/8/8/4K3 w - - 0 1", {"a7a8q"});
+    require(!board.set_fen("invalid"), "invalid FEN accepted");
+    verify(board);
+
+    PairEval::State large;
+    large.material = PairEval::Material[ROOK_I];
+    large.sums[0] = 3000;
+    require(large.white_score() == large.material + PairEval::MaxCorrection, "cap positive corrections");
+    large.sums[0] = 0;
+    large.sums[Rank] = 3000;
+    require(large.white_score() == large.material - PairEval::MaxCorrection, "cap negative corrections");
+    require(large.white_score(25) == large.material - 30, "scale the bounded correction");
+    require(large.white_score(0) == large.material, "the scale must leave material intact");
+
+    board.set_pair_model(nullptr);
+    require(!board.has_pair_model(), "disabling FM8 must restore classic evaluation");
+
+    PairEval::Model hybrid;
+    std::istringstream hybrid_input("INTELLECT_FM8_HYBRID_V1\n" + weights.str());
+    require(hybrid.load(hybrid_input) && hybrid.classic_base, "valid hybrid factor weights");
+    Engine engine(0);
+    engine.init_eval();
+    board = load("r3k2r/ppp3p1/8/4P2p/2B5/5N2/PP3PPP/R3K2R b KQkq - 0 1");
+    const int classic = engine.evaluation(board);
+    board.set_pair_model(&hybrid);
+    const int correction = -board.white_pair_correction();
+    require(correction != 0 && engine.evaluation(board) == classic + correction,
+            "the hybrid must add its correction to the full classic base");
+}
+
 void test_quiescence_moves() {
     auto board = load("1r5k/P7/8/3pP3/8/8/8/4K3 w - d6 0 1");
     auto expected = board.generate_psuedolegal_moves();
@@ -220,6 +323,7 @@ int main() {
     Attacks::init();
     test_hashing();
     test_fen_and_pawns();
+    test_pair_evaluation();
     test_quiescence_moves();
     test_exchange_evaluation();
     test_time_management();

@@ -13,29 +13,19 @@ int Board::piece_at(int square, int color){
 }
 //add the piece to the bitboards
 inline void Board::add_piece(int square, int color, int type) {
-    U64 mask = SQUARES_BB[square];
-    piece_boards[color][type] |= mask;
-    piece_co[color] |= mask;
+    nz_add_piece(square, color, type);
     zobrist_hash ^= PIECE_ZOBRIST[color][type][square];
-    piece_list[color][square] = type;
 }
 //removing the piece from the bitboards
 inline void Board::remove_piece(int square, int color, int type) {
-    U64 mask = SQUARES_BB[square];
-    piece_boards[color][type] ^= mask;
-    piece_co[color] ^= mask;
+    nz_remove_piece(square, color, type);
     zobrist_hash ^= PIECE_ZOBRIST[color][type][square];
-    piece_list[color][square] = NO_PIECE;
 }
 //move the piece in the bitboards
 inline void Board::move_piece(int from, int to, int color, int type) {
-    U64 mask = SQUARES_BB[from] | SQUARES_BB[to];
-    piece_boards[color][type] ^= mask;
-    piece_co[color] ^= mask;
+    nz_move_piece(from, to, color, type);
     zobrist_hash ^= PIECE_ZOBRIST[color][type][from];
     zobrist_hash ^= PIECE_ZOBRIST[color][type][to];
-    piece_list[color][from] = NO_PIECE;
-    piece_list[color][to] = type;
 }
 
 //add the piece to the bitboards
@@ -44,6 +34,7 @@ inline void Board::nz_add_piece(int square, int color, int type) {
     piece_boards[color][type] |= mask;
     piece_co[color] |= mask;
     piece_list[color][square] = type;
+    if (pair_model) {pair_state.update<1>(*pair_model, color, type, square);}
 }
 //removing the piece from the bitboards
 inline void Board::nz_remove_piece(int square, int color, int type) {
@@ -51,6 +42,7 @@ inline void Board::nz_remove_piece(int square, int color, int type) {
     piece_boards[color][type] ^= mask;
     piece_co[color] ^= mask;
     piece_list[color][square] = NO_PIECE;
+    if (pair_model) {pair_state.update<-1>(*pair_model, color, type, square);}
 }
 //move the piece in the bitboards
 inline void Board::nz_move_piece(int from, int to, int color, int type) {
@@ -59,6 +51,7 @@ inline void Board::nz_move_piece(int from, int to, int color, int type) {
     piece_co[color] ^= mask;
     piece_list[color][from] = NO_PIECE;
     piece_list[color][to] = type;
+    if (pair_model) {pair_state.move(*pair_model, color, type, from, to);}
 }
 
 void Board::set_en_passant(int square) {

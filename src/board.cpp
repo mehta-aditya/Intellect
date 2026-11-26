@@ -102,8 +102,23 @@ bool Board::set_fen(const string &fen) {
     parsed.set_en_passant(square);
   }
 
+  parsed.set_pair_model(pair_model);
   *this = std::move(parsed);
   return true;
+}
+
+void Board::set_pair_model(const PairEval::Model *model) {
+    pair_model = model;
+    pair_state = {};
+    if (model == nullptr) {return;}
+    for (int color = WHITE; color <= BLACK; ++color) {
+        for (int type = PAWN_I; type <= KING_I; ++type) {
+            U64 pieces = piece_boards[color][type];
+            while (pieces) {
+                pair_state.update<1>(*model, color, type, pop_lsb(&pieces));
+            }
+        }
+    }
 }
 
 bool Board::is_doubled_pawn(int square, int color) const {
@@ -145,6 +160,7 @@ void Board::reset(){
   while (!position_history.empty() ){position_history.pop();}
   zobrist_history.clear();
   null_move_depth = 0;
+  pair_state = {};
   turn = WHITE;
   memset(castling_rights, 0, sizeof(castling_rights));
   ep_square = NO_SQ;

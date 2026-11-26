@@ -27,6 +27,8 @@ using U64 = uint64_t;
 #ifndef BOARD_HPP
 #define BOARD_HPP
 
+#include "pair_eval.hpp"
+
 enum I {
   PAWN_I = 0, KNIGHT_I = 1, BISHOP_I = 2, ROOK_I = 3, QUEEN_I = 4, KING_I = 5, 
   WHITE = 0, BLACK = 1,
@@ -131,6 +133,8 @@ void bb_rendering(U64 bitboard);
 //The chess board
 class Board {
     int null_move_depth = 0;
+    const PairEval::Model *pair_model = nullptr;
+    PairEval::State pair_state;
     bool is_square_attacked(int square, int color, U64 blockers, U64 removed_pawn) const;
     void set_en_passant(int square);
     void remove_castling_right(int color, int side);
@@ -151,6 +155,17 @@ class Board {
 
     //board.cpp
     bool set_fen(const string &fen);
+    void set_pair_model(const PairEval::Model *model);
+    bool has_pair_model() const {return pair_model != nullptr;}
+    bool pair_uses_classic_base() const {return pair_model->classic_base;}
+    int white_pair_correction() const {
+        return pair_model ? pair_state.white_correction(pair_model->correction_percent) : 0;
+    }
+    int pair_score() const {
+        if (!pair_model) {return 0;}
+        const int value = pair_state.white_score(pair_model->correction_percent);
+        return turn == WHITE ? value : -value;
+    }
     void render();
     void reset();
     //constructor 
