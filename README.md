@@ -13,6 +13,8 @@ The interface accepts starting positions and FENs with move lists, clock control
 
 Run the engine and UCI regression tests with `mingw32-make test`. The UCI tests use Python 3.
 
+Run `python tests/tactical_losses.py intellect.exe` to replay positions from the calibration losses at 25,000 and 150,000 nodes. Pass `--nodes` to set other budgets. The report shows agreement with Stockfish 11's reference moves and how often Intellect repeats the move it played in the loss.
+
 ## Features
 ### Board Representation
 * Plain Magic Bitboards

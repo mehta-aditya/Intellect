@@ -1,0 +1,72 @@
+[
+  {
+    "id": "Blunder-5.0.0 game 5, 17w",
+    "fen": "r5k1/pR3N1p/4Prp1/8/8/5p2/3q1PPP/Q5K1 w - - 5 17",
+    "played": "g2g3",
+    "preferred": [
+      "b7d7",
+      "h2h4",
+      "h2h3"
+    ]
+  },
+  {
+    "id": "Blunder-5.0.0 game 11, 3b",
+    "fen": "r2q1rk1/p1p1b1pp/1pn1pp2/3n4/2BP4/1PN1PP2/PB3PRP/2RQK3 b - - 5 3",
+    "played": "d8d7",
+    "preferred": [
+      "e7b4"
+    ]
+  },
+  {
+    "id": "MinimalChess-0.5 game 3, 18b",
+    "fen": "2r1r1k1/p2n1ppp/2p5/2Pn4/N1QP4/1P2PqP1/P2B3P/2R1R1K1 b - - 2 18",
+    "played": "d5e3",
+    "preferred": [
+      "d7f6",
+      "f3e4",
+      "f3f5"
+    ]
+  },
+  {
+    "id": "MinimalChess-0.5 game 7, 37b",
+    "fen": "8/3r2pk/PR5p/8/6b1/1pB5/1P5K/8 b - - 7 37",
+    "played": "d7e7",
+    "preferred": [
+      "g4f3"
+    ]
+  },
+  {
+    "id": "Euwe-1.2.1 game 9, 16w",
+    "fen": "1r3rk1/2p2p2/p1q2bp1/3Rp2p/2p5/P1P3P1/2PP1P1P/B2QR1K1 w - - 6 16",
+    "played": "d1f3",
+    "preferred": [
+      "d5a5"
+    ]
+  },
+  {
+    "id": "Euwe-1.2.1 game 11, 15b",
+    "fen": "1r1n1r1k/p2Q2pp/3b1p2/3B4/4P3/1PB2P2/P1R1KP1q/6R1 b - - 8 15",
+    "played": "g7g6",
+    "preferred": [
+      "h2g1"
+    ]
+  },
+  {
+    "id": "Euwe-1.2.1 game 7, 34b",
+    "fen": "8/8/1n4k1/4K2p/1B5P/7P/8/8 b - - 2 34",
+    "played": "g6f7",
+    "preferred": [
+      "b6d7",
+      "b6a4",
+      "b6c4"
+    ]
+  },
+  {
+    "id": "Euwe-1.2.1 game 1, 21b",
+    "fen": "6kn/2nb2pp/p2Np3/4P1B1/3PB1P1/8/5K1P/8 b - - 0 21",
+    "played": "d7b5",
+    "preferred": [
+      "h8f7"
+    ]
+  }
+]
