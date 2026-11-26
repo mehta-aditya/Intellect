@@ -9,7 +9,11 @@ Build with `mingw32-make` on Windows using MinGW-w64, then select `intellect.exe
 
 The interface accepts starting positions and FENs with move lists, clock controls, `movetime`, `depth`, `nodes`, `mate`, and `searchmoves`. Infinite analysis waits for `stop`; pondering waits for `ponderhit` or `stop`. An interrupted search returns a legal move when one is available, including when stopped before its first iteration finishes.
 
-`go perft <depth>` and `render` are console diagnostics, not standard UCI commands. No configurable UCI options are currently advertised.
+With game clocks, Intellect can stop early when its best move and score are stable. A late best-move change with a falling score can spend a bounded reserve. Explicit search limits retain their usual behavior.
+
+`go perft <depth>` and `render` are console diagnostics, not standard UCI commands.
+
+The UCI `Hash` option controls the transposition table size in MB. It defaults to 16 and accepts values from 1 to 1024. Setting it allocates an empty table at the requested size.
 
 Run the engine and UCI regression tests with `mingw32-make test`. The UCI tests use Python 3.
 

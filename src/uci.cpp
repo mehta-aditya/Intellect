@@ -2,6 +2,7 @@
 #include "protocol.hpp"
 #include <cctype>
 #include <limits>
+#include <new>
 
 namespace UCI {
     Board board;
@@ -190,16 +191,51 @@ void UCI::init() {
         if (cin_part == "uci") {
             send_uci("id name Intellect " + ENGINE_VER);
             send_uci("id author Aditya Mehta");
-            //add options here
+            send_uci("option name Hash type spin default " + to_string(DEFAULT_TT_MB) +
+                     " min 1 max " + to_string(MAX_TT_MB));
             send_uci("uciok");
         }
         //reply to gui command
         else if (cin_part == "isready") { 
             send_uci("readyok");
         }
+        else if (cin_part == "setoption") {
+            istringstream option(arguments);
+            string token, name, mode;
+            const auto lowercase = [](unsigned char c) {return static_cast<char>(tolower(c));};
+            if (!(option >> token)) {continue;}
+            transform(token.begin(), token.end(), token.begin(), lowercase);
+            if (token != "name") {continue;}
+            while (option >> token) {
+                transform(token.begin(), token.end(), token.begin(), lowercase);
+                if (token == "value") {break;}
+                if (!name.empty()) {name += ' ';}
+                name += token;
+            }
+            if (token != "value") {continue;}
+            getline(option >> ws, mode);
+            if (const auto last = mode.find_last_not_of(" \t\r"); last != string::npos) {
+                mode.resize(last + 1);
+            }
+            if (name == "hash") {
+                istringstream number(mode);
+                int64_t megabytes;
+                if (!(number >> megabytes) || !number.eof() ||
+                    megabytes < 1 || megabytes > static_cast<int64_t>(MAX_TT_MB)) {
+                    send_uci("info string Hash must be an integer from 1 to " + to_string(MAX_TT_MB));
+                    continue;
+                }
+                finish_search();
+                try {
+                    engine.resize_hash(static_cast<size_t>(megabytes));
+                } catch (const std::bad_alloc &) {
+                    send_uci("info string Could not allocate the requested Hash size");
+                }
+            }
+        }
         else if (cin_part == "ucinewgame") {
             finish_search();
-            engine.reset();
+            engine.new_game();
             board.set_fen(STARTING_FEN);
         }
         else if (cin_part == "position") {

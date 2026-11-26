@@ -1,6 +1,19 @@
 #include "attacks.hpp"
 
 constexpr int CASTLING_SQUARES[2][2][3] = {{{60, 61, 62}, {60, 59, 58}}, {{4, 5, 6}, {4, 3, 2}}};
+
+namespace {
+U64 pawn_push_targets(U64 pawns, int side, U64 occupied) {
+  return (side == WHITE ? pawns >> 8 : pawns << 8) & ~occupied;
+}
+
+void add_promotions(vector<Moves> &moves, int from, int to, int flag) {
+  for (int piece : {QUEEN_I, ROOK_I, KNIGHT_I, BISHOP_I}) {
+    moves.emplace_back(from, to, PAWN_I, flag, piece);
+  }
+}
+}
+
 //Check if the square is attacked (useful for checking for checks)
 bool Board::is_square_attacked(int square, int color) const {
   return is_square_attacked(square, color, piece_co[WHITE] | piece_co[BLACK], EMPTY_BB);
@@ -115,29 +128,12 @@ void Board::generate_castling_moves(vector<Moves>& move_list){
 }
 void Board::generate_piece_quiets(vector<Moves>& move_list){
   int from_square, to_square;
-  int pawn_shift;
-  U64 piece_board, attack_board, double_attack_board;
-  U64 blockers = piece_co[turn] | piece_co[(turn^1)];
-  
-  //pawn moves
-  piece_board = piece_boards[turn][PAWN_I];
-  //white pawn moves
-  if (turn == WHITE) {
-    pawn_shift = 8;
-    attack_board = piece_board >> 8;
-    BITMASK_CLEAR(attack_board, blockers);
-    double_attack_board = attack_board >> 8;
-    BITMASK_INTERSECT(double_attack_board, RANK_4);
-    BITMASK_CLEAR(double_attack_board, blockers);
-  }
-  else {
-    pawn_shift = -8;
-    attack_board = piece_board << 8;
-    BITMASK_CLEAR(attack_board, blockers);
-    double_attack_board = attack_board << 8;
-    BITMASK_INTERSECT(double_attack_board, RANK_5);
-    BITMASK_CLEAR(double_attack_board, blockers);
-  }
+  U64 piece_board;
+  const U64 blockers = piece_co[WHITE] | piece_co[BLACK];
+  const int pawn_shift = turn == WHITE ? 8 : -8;
+  U64 attack_board = pawn_push_targets(piece_boards[turn][PAWN_I], turn, blockers);
+  U64 double_attack_board = pawn_push_targets(attack_board, turn, blockers) &
+      (turn == WHITE ? RANK_4 : RANK_5);
   
   //single pawn push
   while (attack_board) {
@@ -145,10 +141,7 @@ void Board::generate_piece_quiets(vector<Moves>& move_list){
     from_square = to_square + pawn_shift;
     //promotion
     if ((to_square >= 56) || (to_square <= 7)) {
-      move_list.push_back(Moves(from_square, to_square, PAWN_I, PROMOTE_F, QUEEN_I));
-      move_list.push_back(Moves(from_square, to_square, PAWN_I, PROMOTE_F, ROOK_I));
-      move_list.push_back(Moves(from_square, to_square, PAWN_I, PROMOTE_F, KNIGHT_I));
-      move_list.push_back(Moves(from_square, to_square, PAWN_I, PROMOTE_F, BISHOP_I));
+      add_promotions(move_list, from_square, to_square, PROMOTE_F);
     }
     else {
       move_list.push_back(Moves(from_square, to_square, PAWN_I));
@@ -234,10 +227,7 @@ void Board::generate_piece_captures(vector<Moves>& move_list){
       to_square = pop_lsb(&attack_board);
       //promotion
       if ((to_square >= 56) || (to_square <= 7)) {
-        move_list.push_back(Moves(from_square, to_square, PAWN_I, PROMOTE_CAP_F, QUEEN_I));
-        move_list.push_back(Moves(from_square, to_square, PAWN_I, PROMOTE_CAP_F, ROOK_I));
-        move_list.push_back(Moves(from_square, to_square, PAWN_I, PROMOTE_CAP_F, KNIGHT_I));
-        move_list.push_back(Moves(from_square, to_square, PAWN_I, PROMOTE_CAP_F, BISHOP_I));
+        add_promotions(move_list, from_square, to_square, PROMOTE_CAP_F);
       }
       else {
         move_list.push_back(Moves(from_square, to_square, PAWN_I, CAPTURE_F));
@@ -311,11 +301,56 @@ void Board::generate_piece_captures(vector<Moves>& move_list){
 
 vector<Moves> Board::generate_psuedolegal_moves(){
   vector<Moves> move_list;
-  move_list.reserve(MOVE_LIST_RESERVE);
-  generate_piece_captures(move_list);
-  generate_castling_moves(move_list);
-  generate_piece_quiets(move_list);
+  generate_psuedolegal_moves(move_list);
   return move_list;
+}
+
+void Board::generate_psuedolegal_moves(vector<Moves> &moves) {
+  moves.clear();
+  moves.reserve(MOVE_LIST_RESERVE);
+  generate_piece_captures(moves);
+  generate_castling_moves(moves);
+  generate_piece_quiets(moves);
+}
+
+vector<Moves> Board::generate_tactical_moves() {
+  vector<Moves> moves;
+  moves.reserve(32);
+  generate_piece_captures(moves);
+  const U64 occupied = piece_co[WHITE] | piece_co[BLACK];
+  const int pawn_shift = turn == WHITE ? 8 : -8;
+  U64 promotions = pawn_push_targets(piece_boards[turn][PAWN_I], turn, occupied) &
+      (turn == WHITE ? RANK_8 : RANK_1);
+  while (promotions) {
+    const int to = pop_lsb(&promotions);
+    add_promotions(moves, to + pawn_shift, to, PROMOTE_F);
+  }
+  return moves;
+}
+
+bool Board::has_legal_move() {
+  const U64 king = piece_boards[turn][KING_I];
+  const int king_square = get_lsb(king);
+  const U64 occupied = piece_co[WHITE] | piece_co[BLACK];
+
+  // Prove most positions have a legal move with a quiet king move or pawn push.
+  // These moves leave the enemy piece bitboards intact, so only occupancy changes.
+  U64 king_targets = Attacks::KING_ATTACKS[king_square] & ~occupied;
+  while (king_targets) {
+    const int to = pop_lsb(&king_targets);
+    const U64 after_move = (occupied ^ king) | SQUARES_BB[to];
+    if (!is_square_attacked(to, turn, after_move, EMPTY_BB)) {return true;}
+  }
+
+  const int pawn_shift = turn == WHITE ? 8 : -8;
+  U64 pawn_targets = pawn_push_targets(piece_boards[turn][PAWN_I], turn, occupied);
+  while (pawn_targets) {
+    const int to = pop_lsb(&pawn_targets);
+    const U64 after_push = occupied ^ SQUARES_BB[to + pawn_shift] ^ SQUARES_BB[to];
+    if (!is_square_attacked(king_square, turn, after_push, EMPTY_BB)) {return true;}
+  }
+
+  return has_legal_move(generate_psuedolegal_moves());
 }
 
 bool Board::has_legal_move(const vector<Moves> &moves) {

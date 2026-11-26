@@ -1,6 +1,7 @@
 #include "engine.hpp"
 #include "eval.hpp"
 #include "protocol.hpp"
+#include "time_management.hpp"
 
 inline void Engine::update_pv(Moves &move, int ply) {
     pv[ply][ply] = move; //update pv table
@@ -13,16 +14,19 @@ inline void Engine::update_pv(Moves &move, int ply) {
     pv_len[ply] = pv_len[ply + 1];           
 }
 
-//check engine limits
-inline bool Engine::check_limits() {
-    if (stop) {return true;}
-    if (active_limits.nodes && nodes >= *active_limits.nodes) {return true;}
-    if (active_limits.infinite || pondering) {return false;}
+int64_t Engine::elapsed_clock_time() const {
     auto clock_start = start_time;
     if (active_limits.ponder) {
         clock_start = time_point<steady_clock>(milliseconds(ponder_start.load()));
     }
-    return duration_cast<milliseconds>(steady_clock::now() - clock_start).count() >= time_for_move;
+    return duration_cast<milliseconds>(steady_clock::now() - clock_start).count();
+}
+
+bool Engine::check_limits() {
+    if (stop) {return true;}
+    if (active_limits.nodes && nodes >= *active_limits.nodes) {return true;}
+    if (active_limits.infinite || pondering) {return false;}
+    return elapsed_clock_time() >= time_for_move;
 }
 
 bool Engine::enter_node() {
@@ -61,6 +65,7 @@ bool Engine::allowed_root_move(Moves move) {
 
 namespace {
 constexpr int FIFTY_MOVE_PLIES = 100;
+constexpr int LMR_FULL_DEPTH_HISTORY = 64;
 
 int adjust_mate_score(int value, int ply) {
     if (value >= MATE_V - MAX_DEPTH) {return value + ply;}
@@ -68,10 +73,11 @@ int adjust_mate_score(int value, int ply) {
     return value;
 }
 
-bool can_claim_draw(const Board &board) {
+}
+
+bool Engine::can_claim_draw(const Board &board) {
     return !board.in_null_search() &&
            (board.halfmove_clock >= FIFTY_MOVE_PLIES || board.is_repetition());
-}
 }
 
 size_t Engine::tt_index(const Board &board) const {
@@ -79,23 +85,31 @@ size_t Engine::tt_index(const Board &board) const {
     return key % tt_table.size();
 }
 
-const TTEntry *Engine::probe_tt(const Board &board) const {
+TTEntry *Engine::tt_slot(const Board &board) {
     if (tt_table.empty() || board.in_null_search()) {return nullptr;}
-    const TTEntry &entry = tt_table[tt_index(board)];
-    if (entry.generation == tt_generation && entry.hash == board.zobrist_hash &&
-        entry.halfmove_clock == board.halfmove_clock) {
-        return &entry;
-    }
-    return nullptr;
+    return &tt_table[tt_index(board)];
 }
 
-void Engine::store_tt(const Board &board, int value, const Moves &move, int depth, TTFLAG flag, int ply) {
-    if (tt_table.empty() || board.in_null_search()) {return;}
-    const TTEntry *previous = probe_tt(board);
-    if (previous && previous->depth > depth) {return;}
+bool Engine::tt_matches(const TTEntry &entry, const Board &board, bool reuse_root_move) const {
+    // Only the root may borrow a move from an older full search.
+    return (entry.generation == tt_generation ||
+            (reuse_root_move && entry.generation >= tt_game_start && entry.depth > 0)) &&
+           entry.hash == board.zobrist_hash && entry.halfmove_clock == board.halfmove_clock;
+}
 
-    tt_table[tt_index(board)] = {board.zobrist_hash, tt_generation, board.halfmove_clock,
-                                adjust_mate_score(value, ply), depth, flag, move};
+void Engine::store_tt(TTEntry *slot, const Board &board, int value, const Moves &move, int depth,
+                      TTFLAG flag, int ply) {
+    // A descendant may have replaced this slot.
+    if (!slot || (slot->depth > depth && tt_matches(*slot, board))) {return;}
+
+    *slot = {board.zobrist_hash, tt_generation, board.halfmove_clock,
+             static_cast<int16_t>(adjust_mate_score(value, ply)), static_cast<int8_t>(depth),
+             flag, TTEntry::encode_move(move)};
+}
+
+void Engine::resize_hash(size_t megabytes) {
+    vector<TTEntry> replacement(megabytes * 1000000 / sizeof(TTEntry));
+    tt_table.swap(replacement);
 }
 
 int Engine::quiesce(Board &board, int alpha, int beta, int depth, int ply) {
@@ -111,8 +125,9 @@ int Engine::quiesce(Board &board, int alpha, int beta, int depth, int ply) {
     const bool is_pv = beta - alpha != 1;
     const int tt_depth = min(depth, QUIESCE_MAX_DEPTH) - QUIESCE_MAX_DEPTH;
     Moves tt_move;
-    if (const TTEntry *entry = probe_tt(board); entry && !claim_draw) {
-        tt_move = entry->move;
+    TTEntry *slot = tt_slot(board);
+    if (const TTEntry *entry = slot; entry && !claim_draw && tt_matches(*entry, board)) {
+        tt_move = entry->ordering_move();
         if (!is_pv && entry->depth >= tt_depth) {
             const int value = adjust_mate_score(entry->value, -ply);
             if (entry->flag == TT_EXACT ||
@@ -123,8 +138,13 @@ int Engine::quiesce(Board &board, int alpha, int beta, int depth, int ply) {
         }
     }
 
-    vector<Moves> moves = board.generate_psuedolegal_moves();
-    if (!board.has_legal_move(moves)) {return in_check ? -MATE_V + ply : DRAW_V;}
+    vector<Moves> moves;
+    if (search_all_moves) {
+        moves = board.generate_psuedolegal_moves();
+        if (!board.has_legal_move(moves)) {return in_check ? -MATE_V + ply : DRAW_V;}
+    } else if (!board.has_legal_move()) {
+        return DRAW_V;
+    }
     if (claim_draw) {return DRAW_V;}
     if (ply >= MAX_DEPTH - 1) {return evaluation(board);}
 
@@ -134,15 +154,13 @@ int Engine::quiesce(Board &board, int alpha, int beta, int depth, int ply) {
     if (!search_all_moves) {
         best_v = evaluation(board);
         if (depth <= 0 || best_v >= beta) {return best_v;}
+        moves = board.generate_tactical_moves();
         const auto is_promotion = [](const Moves &move) {return move.promoted > PAWN_I;};
         if (best_v + DELTA_MARGIN < alpha &&
             none_of(moves.begin(), moves.end(), is_promotion)) {
             return best_v;
         }
         alpha = max(alpha, best_v);
-        moves.erase(remove_if(moves.begin(), moves.end(), [&](const Moves &move) {
-            return !move.is_capture() && !is_promotion(move);
-        }), moves.end());
         score_quiesce_moves(board, moves, tt_move);
     } else {
         score_moves(board, moves, tt_move, ply, Moves{});
@@ -174,7 +192,7 @@ int Engine::quiesce(Board &board, int alpha, int beta, int depth, int ply) {
     }
 
     const TTFLAG flag = best_v >= beta ? TT_BETA : best_v > original_alpha ? TT_EXACT : TT_ALPHA;
-    store_tt(board, best_v, best_m, tt_depth, flag, ply);
+    store_tt(slot, board, best_v, best_m, tt_depth, flag, ply);
     return best_v;
 }
 
@@ -216,10 +234,13 @@ int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply, NodeI
         return DRAW_V;
     }
 
-    const TTEntry *tt_entry = probe_tt(board);
+    TTEntry *slot = tt_slot(board);
+    const TTEntry *tt_entry = slot && tt_matches(*slot, board, ply == 0) ? slot : nullptr;
+    const bool current_tt_entry = tt_entry && tt_entry->generation == tt_generation;
     if (tt_entry) {
-        tt_move = tt_entry->move;
-        if (ply && !is_pv && tt_entry->depth >= depth) {
+        // Older entries from this game contribute an ordering hint.
+        tt_move = tt_entry->ordering_move();
+        if (current_tt_entry && ply && !is_pv && tt_entry->depth >= depth) {
             const int tt_value = adjust_mate_score(tt_entry->value, -ply);
             if (tt_entry->flag == TT_EXACT ||
                 (tt_entry->flag == TT_ALPHA && tt_value <= alpha) ||
@@ -231,7 +252,7 @@ int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply, NodeI
 
     //IID reduction technique/IIR
     //If there was no value in transposition table and we meet other requirements we can reduce depth
-    if (depth >= 4 && !tt_entry) {depth--;}
+    if (depth >= 4 && !current_tt_entry) {depth--;}
 
     //static evaluation of position
     const int eval = evaluation(board);
@@ -270,18 +291,57 @@ int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply, NodeI
     //     if (value <= alpha) {return value;}
     // }
 
-    //move generation
-    vector<Moves> moves = board.generate_psuedolegal_moves();
+    auto &moves = move_lists[ply];
+    board.generate_psuedolegal_moves(moves);
     score_moves(board, moves, tt_move, ply, prev_move);
-    sort(moves.begin(), moves.end(), move_sort());
+    const int mover = board.turn;
+    bool rank_quiets = ply > 0 && !is_pv && !in_check && depth >= 5 &&
+        !board.in_null_search() && abs(beta) < MATE_V - MAX_DEPTH;
+    const auto rank_ordinary_quiet = [&](const Moves &candidate) {
+        return !candidate.is_capture() && candidate.promoted == PAWN_I &&
+            !(candidate == tt_move) && !(candidate == pv[0][ply]) &&
+            !(candidate == killers[0][ply]) && !(candidate == killers[1][ply]);
+    };
 
-    //search moves
-    for (Moves &move : moves) {
+    // A unique highest-scoring move can be tried before sorting the tail.
+    // Keep the original move list intact so tied scores in the tail retain their order.
+    size_t first = moves.size();
+    if (!is_pv && ply && moves.size() >= 8) {
+        int best_order = -1;
+        for (size_t index = 0; index < moves.size(); ++index) {
+            const int order = moves[index].order;
+            if (order > best_order) {
+                first = index;
+                best_order = order;
+            } else if (order == best_order) {
+                first = moves.size();
+            }
+        }
+        if (first < moves.size() && rank_quiets && rank_ordinary_quiet(moves[first])) {
+            first = moves.size();
+        }
+    }
+    const bool sort_later = first < moves.size();
+    if (!sort_later) {
+        sort(moves.begin(), moves.end(), move_sort());
+    }
+    for (size_t index = 0; index < moves.size(); ++index) {
+        if (sort_later && index == 1) {
+            sort(moves.begin(), moves.end(), move_sort());
+        }
+        const size_t move_index = sort_later && index == 0 ? first : index;
+        if (rank_quiets && rank_ordinary_quiet(moves[move_index])) {
+            if (index + 1 < moves.size()) {
+                rank_first_quiet(board, moves, index, depth, eval - beta, prev_move);
+            }
+            rank_quiets = false;
+        }
+        Moves &move = moves[move_index];
         if (ply == 0 && !allowed_root_move(move)) {continue;}
 
         board.push(move); // play move
         //check move legality; if it isn't legal skip the move
-        if(board.in_check(board.turn^1)) {
+        if (board.in_check(mover)) {
             board.pop();
             continue;
         }
@@ -309,19 +369,20 @@ int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply, NodeI
 
         R = 0; //reduction
 
-        //use late move reduction (LMR)
-        //reduces search depth for moves that are late in the node
-        //also don't reduce deep pawn pushes
-        if (depth >= 3 && legal_moves >= 4 && not_tactical \
-            && !(move.piece == PAWN_I && ((move.to_square >= 40 && board.turn) || (move.to_square < 24 && !board.turn)))) {
+        const int destination_rank = 8 - move.to_square / 8;
+        const bool advanced_pawn_push = move.piece == PAWN_I &&
+            (mover == WHITE ? destination_rank >= 6 : destination_rank <= 3);
+        if (depth >= 3 && legal_moves >= 4 && not_tactical && !advanced_pawn_push) {
             R = LMR_TABLE[min(depth, MAX_DEPTH-1)][min(legal_moves, 63)] + !is_pv;
 
             //don't reduce as much if it is a killer or counter
             R -= (killers[0][ply] == move || killers[1][ply] == move ||
                 (prev_move.from_square != NO_SQ && prev_move.to_square != NO_SQ &&
-                 countermoves[board.turn^1][prev_move.from_square][prev_move.to_square] == move));
-            // R -= history[board.turn^1][move.piece][move.to_square] / 1000;
+                 countermoves[mover][prev_move.from_square][prev_move.to_square] == move));
             R = min(depth - 1, max(R, 0));
+            if (R == 1 && history[mover][move.piece][move.to_square] >= LMR_FULL_DEPTH_HISTORY) {
+                R = 0;
+            }
         }
 
         //zero window
@@ -394,13 +455,15 @@ int Engine::negamax(Board &board, int alpha, int beta, int depth, int ply, NodeI
         else {return DRAW_V;}
     }
 
-    store_tt(board, best_v, best_m, depth, flag, ply);
+    store_tt(slot, board, best_v, best_m, depth, flag, ply);
     
     return best_v;
 }
 //iterative deepening loop
-inline void Engine::iterative_deepening(Board& board) {
+inline void Engine::iterative_deepening(Board& board, TimeManagement *clock) {
     Moves best_move = Moves(); //holds best move from previous play
+    const bool detect_forced_move = clock && !active_limits.restrict_moves;
+    int legal_moves = 0;
     start_time = steady_clock::now();   
     for (auto move : board.generate_psuedolegal_moves()) {
         if (!allowed_root_move(move)) {continue;}
@@ -408,14 +471,16 @@ inline void Engine::iterative_deepening(Board& board) {
         bool legal = !board.in_check(board.turn^1);
         board.pop();
         if (legal) {
-            best_move = move;
-            break;
+            if (++legal_moves == 1) {best_move = move;}
+            if (!detect_forced_move || legal_moves == 2) {break;}
         }
     }
+    const int depth_limit = detect_forced_move && legal_moves == 1 ? 0 : search_depth;
+    std::optional<int> previous_root_score;
     int alpha = -MAX_V, beta = MAX_V;
     int value = 0;
     int delta_v = 10;
-    for (int depth = 1; best_move.from_square != NO_SQ && depth <= search_depth; depth++) {
+    for (int depth = 1; best_move.from_square != NO_SQ && depth <= depth_limit; depth++) {
         //check engine limits
         if (check_limits()) {break;}
         //don't use aspiration windows at low depths
@@ -450,6 +515,7 @@ inline void Engine::iterative_deepening(Board& board) {
         output << " pv ";
 
         // loop over the moves within a PV line
+        const Moves previous_best = best_move;
         if (pv_len[0] > 0) {best_move = pv[0][0];}
         for (int count = 0; count < pv_len[0]; count++){
             // print PV move
@@ -458,6 +524,19 @@ inline void Engine::iterative_deepening(Board& board) {
         send_uci(output.str());
         if (active_limits.mate > 0 && value > MATE_V-MAX_DEPTH-1 &&
             (MATE_V-value+1)/2 <= active_limits.mate) {break;}
+        if (clock) {
+            std::optional<int> score_drop;
+            if (pv_len[0] > 0 && abs(value) < MATE_V - MAX_DEPTH) {
+                if (previous_root_score) {score_drop = *previous_root_score - value;}
+                previous_root_score = value;
+            } else {
+                previous_root_score.reset();
+            }
+            if (!pondering &&
+                clock->finish_iteration(depth, previous_best == best_move, score_drop, elapsed_clock_time())) {
+                break;
+            }
+        }
     }
     //bestmove for uci
 
@@ -484,22 +563,22 @@ void Engine::search(Board& board, EngineLimits &limits) {
     if (limits.mate > 0) {
         search_depth = min(search_depth, static_cast<int>(min<int64_t>(2LL * limits.mate, MAX_DEPTH-1)));
     }
+    std::optional<TimeManagement> clock;
     if (limits.move_time >= 0) {
         time_for_move = limits.move_time;
     }
     else if (limits.co_time[board.turn] >= 0) {
-        //there are no moves until next time control (ie. sudden death): use TIME_DIVIDER
-        int divider;
-        limits.moves_to_go == 0 ? divider = TIME_DIVIDER : divider = limits.moves_to_go;
-        
-        int64_t budget = limits.co_time[board.turn]/divider - OVERHEAD_TIME;
-        //add on increment if we can
-        if (limits.co_time[board.turn] > limits.co_inc[board.turn]) {budget += limits.co_inc[board.turn];}
-        time_for_move = static_cast<int>(min<int64_t>(budget, max(0, limits.co_time[board.turn] - OVERHEAD_TIME)));
-
+        const int remaining = limits.co_time[board.turn];
+        const int increment = limits.co_inc[board.turn];
+        const int divider = limits.moves_to_go > 0 ? limits.moves_to_go : TIME_DIVIDER;
+        const int available = max(0, remaining - OVERHEAD_TIME);
+        int64_t budget = remaining / divider - OVERHEAD_TIME;
+        if (remaining > increment) {budget += increment;}
+        time_for_move = static_cast<int>(clamp<int64_t>(budget, 0, available));
+        if (!limits.infinite && !limits.depth && !limits.mate && !limits.nodes) {
+            clock.emplace(available, time_for_move, divider);
+            time_for_move = clock->hard_time();
+        }
     }
-    time_for_move = max(time_for_move, 0);
-
-
-    iterative_deepening(board);
+    iterative_deepening(board, clock ? &*clock : nullptr);
 }

@@ -1,4 +1,5 @@
 #include "attacks.hpp"
+#include "time_management.hpp"
 #include "tools/misc.hpp"
 #include "uci.hpp"
 
@@ -98,6 +99,69 @@ void test_fen_and_pawns() {
             "one tuning position must return one readable EPD");
 }
 
+void test_quiescence_moves() {
+    auto board = load("1r5k/P7/8/3pP3/8/8/8/4K3 w - d6 0 1");
+    auto expected = board.generate_psuedolegal_moves();
+    expected.erase(std::remove_if(expected.begin(), expected.end(), [](const Moves &move) {
+        return !move.is_capture() && move.promoted == PAWN_I;
+    }), expected.end());
+    require(expected.size() == 9 && board.generate_tactical_moves() == expected,
+            "tactical generation must preserve en passant and every promotion in order");
+
+    board = load("8/8/2bb4/8/8/8/5kP1/7K w - - 0 1");
+    require(!board.has_legal_move(), "a pinned pawn push must not mask stalemate");
+    board = load("8/8/3b4/8/8/8/5k2/1N5K w - - 0 1");
+    require(board.has_legal_move(), "a quiet knight move must prevent stalemate");
+}
+
+void test_exchange_evaluation() {
+    Engine engine(0);
+    const auto wins_exchange = [&](const char *fen, const char *notation) {
+        auto board = load(fen);
+        for (auto move : board.generate_tactical_moves()) {
+            if (to_uci(move) == notation) {return engine.see(board, move, 0);}
+        }
+        throw std::runtime_error(notation);
+    };
+    require(wins_exchange("4k3/4n3/8/3p4/8/8/8/3QR2K w - - 0 1", "d1d5"),
+            "a pinned knight must not defend d5");
+    require(!wins_exchange("5k2/4n3/8/3p4/8/8/8/3QR2K w - - 0 1", "d1d5"),
+            "the unpinned knight can recapture on d5");
+    require(!wins_exchange("4k3/4r3/4p3/3Q4/8/8/8/4R2K w - - 0 1", "d5e6"),
+            "a rook can recapture along the pin while shielding its king");
+}
+
+void test_time_management() {
+    TimeManagement stable(4000, 150, 35);
+    require(!stable.finish_iteration(4, false, {}, 25), "an early iteration should continue");
+    require(!stable.finish_iteration(5, true, 6, 55), "one stable iteration should continue");
+    require(stable.finish_iteration(6, true, 7, 110), "a stable search can bank clock time");
+
+    TimeManagement unstable(4000, 150, 35);
+    require(!unstable.finish_iteration(6, false, 60, 150), "a falling score can use the reserve");
+    require(unstable.finish_iteration(7, true, 5, 225), "the reserve has a bounded target");
+    require(unstable.hard_time() == 300, "the hard deadline must cap the nominal reserve");
+
+    TimeManagement uncertain(4000, 150, 35);
+    require(uncertain.finish_iteration(6, false, 20, 150), "a small score drop must not request the reserve");
+    require(TimeManagement(0, 0, 35).hard_time() == 0, "an expired clock has no reserve");
+    require(TimeManagement(475, 0, 35).hard_time() > 0, "a short clock can still search");
+    require(TimeManagement(90, 80, 1).hard_time() <= 90, "the deadline must fit the available clock");
+}
+
+void test_tt_move_encoding() {
+    TTEntry entry;
+    require(entry.ordering_move() == Moves{}, "an empty TT entry must have no move");
+    const Moves double_push(52, 36, PAWN_I, DOUBLE_PAWN_F);
+    entry.packed_move = TTEntry::encode_move(double_push);
+    require(entry.ordering_move() == double_push, "a packed TT move must preserve both squares");
+    for (int piece : {QUEEN_I, ROOK_I, BISHOP_I, KNIGHT_I}) {
+        const Moves promotion(8, 1, PAWN_I, PROMOTE_CAP_F, piece);
+        entry.packed_move = TTEntry::encode_move(promotion);
+        require(entry.ordering_move() == promotion, "a packed TT move must preserve the promotion");
+    }
+}
+
 void test_search() {
     Engine engine(1);
     engine.init_eval();
@@ -134,6 +198,11 @@ void test_search() {
     require(first == MATE_V - 2, "mate score at the first ply");
     require(engine.negamax(board, first - 1, first, 1, 5) == MATE_V - 6,
             "a cached mate must use the current ply");
+    engine.reset();
+    const uint64_t before_stale_mate = engine.nodes;
+    require(engine.negamax(board, first - 1, first, 1, 5) == MATE_V - 6 &&
+            engine.nodes > before_stale_mate + 1,
+            "a previous search's mate entry must not cause a cutoff");
 
     engine.reset();
     board = load("4k3/8/8/8/8/8/R7/K7 w - - 0 1");
@@ -151,6 +220,10 @@ int main() {
     Attacks::init();
     test_hashing();
     test_fen_and_pawns();
+    test_quiescence_moves();
+    test_exchange_evaluation();
+    test_time_management();
+    test_tt_move_encoding();
     test_search();
     std::cout << "Engine regressions passed\n";
 }

@@ -9,14 +9,17 @@
 #ifndef ENGINE_HPP
 #define ENGINE_HPP
 
-using TTFLAG = uint_fast8_t;
+class TimeManagement;
+
+using TTFLAG = uint8_t;
 
 //Key Engine Parameters
 constexpr int MAX_DEPTH = 64;
 constexpr int MAX_TIME = 300000000;
 constexpr int TIME_DIVIDER = 35;
 constexpr int OVERHEAD_TIME = 25;
-constexpr size_t DEFAULT_TT_MB = 128;
+constexpr size_t DEFAULT_TT_MB = 16;
+constexpr size_t MAX_TT_MB = 1024;
 constexpr int QUIESCE_MAX_DEPTH = 8;
 //Values for different pruning and reduction methods
 constexpr int REVERSE_FUTILITY_MARGIN = 100;
@@ -69,11 +72,25 @@ struct TTEntry{
     U64 hash = EMPTY_BB;
     uint32_t generation = 0;
     int halfmove_clock = 0;
-    int value = 0;
-    int depth = 0;
+    int16_t value = 0;
+    int8_t depth = 0;
     TTFLAG flag = TT_ALPHA;
-    Moves move;
+    uint16_t packed_move = 0;
+
+    static uint16_t encode_move(const Moves &move) {
+        if (move.from_square == NO_SQ) {return 0;}
+        return static_cast<uint16_t>(move.from_square | (move.to_square << 6) | (move.promoted << 12));
+    }
+
+    // Ordering only needs the squares and promotion of the stored move.
+    Moves ordering_move() const {
+        if (packed_move == 0) {return {};}
+        return {packed_move & 63, (packed_move >> 6) & 63, NO_PIECE, NO_FLAG, packed_move >> 12};
+    }
 };
+
+static_assert(sizeof(TTEntry) == 24);
+static_assert(MAX_V + MAX_DEPTH <= INT16_MAX && MAX_DEPTH <= INT8_MAX && -QUIESCE_MAX_DEPTH >= INT8_MIN);
 
 //used to pass down info to child node
 struct NodeInfo {
@@ -91,13 +108,22 @@ struct NodeInfo {
 
 class Engine{
     bool search_aborted = false;
+    vector<Moves> move_lists[MAX_DEPTH];
     vector<TTEntry> tt_table;
     uint32_t tt_generation = 1;
+    uint32_t tt_game_start = 1;
 
     bool enter_node();
+    bool check_limits();
+    int64_t elapsed_clock_time() const;
+    static bool can_claim_draw(const Board &board);
     size_t tt_index(const Board &board) const;
-    const TTEntry *probe_tt(const Board &board) const;
-    void store_tt(const Board &board, int value, const Moves &move, int depth, TTFLAG flag, int ply);
+    TTEntry *tt_slot(const Board &board);
+    bool tt_matches(const TTEntry &entry, const Board &board, bool reuse_root_move = false) const;
+    void store_tt(TTEntry *slot, const Board &board, int value, const Moves &move, int depth,
+                  TTFLAG flag, int ply);
+    void rank_first_quiet(const Board &board, vector<Moves> &moves, size_t first,
+                          int depth, int eval_gap, const Moves &previous);
 
     public: 
         //init
@@ -131,14 +157,14 @@ class Engine{
             }
         }
         inline void update_pv(Moves &move, int ply);
-        inline bool check_limits();
+        void resize_hash(size_t megabytes);
         bool allowed_root_move(Moves move);
         void prepare_search(const EngineLimits &limits);
         void ponderhit();
 
         int quiesce(Board &board, int alpha, int beta, int depth, int ply);
         int negamax(Board &board, int alpha, int beta, int depth, int ply = 0, NodeInfo info = {});
-        inline void iterative_deepening(Board& board);
+        inline void iterative_deepening(Board& board, TimeManagement *clock);
         void search(Board& board, EngineLimits &limits);
 
         //search parameters
@@ -167,6 +193,7 @@ class Engine{
             if (++tt_generation == 0) {
                 for (auto &entry : tt_table) {entry.generation = 0;}
                 tt_generation = 1;
+                tt_game_start = 1;
             }
             // memset 0 works since these are always based on comparisons
             memset(killers, 0, sizeof(killers));
@@ -177,6 +204,11 @@ class Engine{
                 std::fill(std::begin(line), std::end(line), Moves{});
             }
             memset(pv_len, 0, sizeof(pv_len));
+        }
+
+        void new_game() {
+            reset();
+            tt_game_start = tt_generation;
         }
 };
 

@@ -165,6 +165,9 @@ class Board {
     void generate_piece_quiets(vector<Moves>& move_list);
     void generate_piece_captures(vector<Moves>& move_list);
     vector<Moves> generate_psuedolegal_moves();
+    void generate_psuedolegal_moves(vector<Moves> &moves);
+    vector<Moves> generate_tactical_moves();
+    bool has_legal_move();
     bool has_legal_move(const vector<Moves> &moves);
     bool is_doubled_pawn(int square, int color) const;
 
